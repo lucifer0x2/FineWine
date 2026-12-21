@@ -6,7 +6,6 @@
 "app.title" = "FineWine 패처";
 "app.subtitle" = "Apple 실리콘 (Apple Silicon)에서 《명일방주: 엔드필드》를 원활하게 실행할 수 있도록 호환성 패치가 적용된 CrossOver %1$@를 생성합니다.";
 "app.unofficial_disclaimer" = "비공식 도구 — CodeWeavers, 그리프라인(Gryphline/Hypergryph), Tencent 또는 Apple과 제휴 관계가 없습니다. 정품 라이선스가 있는 CrossOver %1$@ 및 게임 클라이언트가 필요합니다.";
-"app.telemetry_notice" = "사용 통계는 자동으로 전송되지 않습니다. 패치 또는 자동 설정이 완료된 후, 익명 보고서 내용을 확인하고 전송 여부를 직접 선택할 수 있습니다.";
 "app.licenses" = "오픈소스 라이선스…";
 "app.buy_crossover" = "CrossOver 구매…";
 "app.language" = "언어 (Language)";

@@ -288,7 +288,7 @@ def build_projects(lock, deps_folder):
 
     # FineWine itself.
     P.append(project("finewine", "FineWine", "app", "GPL-3.0-or-later", [from_repo("LICENSE")],
-                     homepage="https://github.com/stoicswe/FineWine",
+                     homepage="https://github.com/lucifer0x2/FineWine",
                      note="The app, its runtime patches, build scripts and runtime-extras. The app "
                           "uses no Swift packages besides Apple's own frameworks."))
 

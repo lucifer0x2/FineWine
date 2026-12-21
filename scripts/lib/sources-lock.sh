@@ -1,54 +1,46 @@
-# sources-lock.sh — reads finewine-sources.lock and checks against it. Sourced by the FineWine
-# build scripts after they have set REPO.
-#
-#   lock_load                         set every KEY in the lock file that the environment has
-#                                     not set already
-#   lock_check <what> <got> <want>    stop (or with FINEWINE_UNLOCKED=1, warn) when a fetched
-#                                     commit is not the pinned one
-#   lock_check_brew <formula> <major> stop (or warn) when Homebrew's version of a tool has
-#                                     another major version
-LOCK_FILE="${FINEWINE_LOCK_FILE:-$REPO/finewine-sources.lock}"
-
-lock_load(){
-  [ -f "$LOCK_FILE" ] || { echo "ERROR: no $LOCK_FILE" >&2; exit 1; }
-  local line key value
-  while IFS= read -r line || [ -n "$line" ]; do
-    line="${line%%#*}"
-    line="${line#"${line%%[![:space:]]*}"}"
-    line="${line%"${line##*[![:space:]]}"}"
-    [ -n "$line" ] || continue
-    key="${line%%=*}"; value="${line#*=}"
-    case "$key" in ''|*[!A-Za-z0-9_]*) echo "ERROR: $LOCK_FILE: bad line: $line" >&2; exit 1 ;; esac
-    # what the environment says wins: a one-off build of something else
-    if [ -z "${!key+x}" ]; then printf -v "$key" '%s' "$value"; export "${key?}"; fi
-  done < "$LOCK_FILE"
-}
+# Checked in separately so truncated, edited or missing lock data fails closed.
+LOCK_FILE="$REPO/finewine-sources.lock"
+LOCK_SHA256="9548c1c9b04bf1df363496ee1145bc27d6f57be870905da3eae80a24ce8f0713"
 
 lock_fail(){
-  if [ "${FINEWINE_UNLOCKED:-0}" = "1" ]; then
-    echo "WARNING: $* (FINEWINE_UNLOCKED=1, carrying on)" >&2
-  else
-    echo "ERROR: $*" >&2
-    echo "       finewine-sources.lock names what FineWine is built from; change it there to move" >&2
-    echo "       to another version, or set FINEWINE_UNLOCKED=1 for a one-off build." >&2
-    exit 1
-  fi
+  printf 'ERROR: %s\n' "$*" >&2
+  exit 1
 }
 
 lock_check(){
-  local what="$1" got="$2" want="$3"
-  [ -n "$want" ] || return 0
-  case "$got" in
-    "$want"*) return 0 ;;   # a full commit; also accepts an abbreviation of it being asked for
-  esac
-  lock_fail "$what is at $got, but finewine-sources.lock pins $want"
+  [ -n "${3:-}" ] && [ "$2" = "$3" ] || lock_fail "$1: expected ${3:-missing pin}, got $2"
+}
+
+lock_file(){
+  [ -f "$1" ] && [ ! -L "$1" ] || lock_fail "missing regular file: $1"
+  local digest
+  digest=$(/usr/bin/shasum -a 256 "$1") || lock_fail "cannot hash $1"
+  lock_check "$1" "${digest%% *}" "$2"
+}
+
+lock_load(){
+  [ -z "${FINEWINE_UNLOCKED:-}${FINEWINE_LOCK_FILE:-}${WINE_SRC_DIR:-}" ] ||
+    lock_fail "source and lock overrides are disabled"
+  lock_file "$LOCK_FILE" "$LOCK_SHA256"
+  local line key value
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ""|"#"*) continue ;; esac
+    key="${line%%=*}"
+    value="${line#*=}"
+    case "$key" in ''|[0-9]*|*[!A-Z0-9_]*) lock_fail "invalid key: $key" ;; esac
+    [ "$line" != "$key" ] && [ -n "$value" ] || lock_fail "empty pin: $key"
+    if [ -n "${!key+x}" ] && [ "${!key}" != "$value" ]; then
+      lock_fail "conflicting value for $key"
+    fi
+    export "$key=$value"
+  done < "$LOCK_FILE"
+  lock_file "$REPO/scripts/identityv/mesa-requirements.txt" "$MESA_WHEELS_SHA256"
+  lock_file "$REPO/scripts/identityv/host.lock" "$IDV_HOST_SHA256"
 }
 
 lock_check_brew(){
-  local formula="$1" want="$2" got
-  [ -n "$want" ] || return 0
-  got="$("${BREW:-brew}" list --versions "$formula" 2>/dev/null | awk '{print $NF}')"
-  [ -n "$got" ] || { lock_fail "Homebrew's $formula is not installed"; return 0; }
-  [ "${got%%.*}" = "$want" ] || lock_fail "Homebrew's $formula is $got; finewine-sources.lock expects major version $want"
-  echo "$formula $got"
+  local formula="$1" expected="$2" prefix
+  prefix="$("${BREW:-brew}" --prefix "$formula")" || lock_fail "missing $formula"
+  [ -d "$prefix" ] || lock_fail "missing $formula"
+  lock_check "$formula" "$(cd "$prefix" && basename "$(pwd -P)")" "$expected"
 }

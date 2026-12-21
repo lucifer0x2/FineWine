@@ -17,7 +17,7 @@
 #   scripts/build-steam-bridge.sh install   copy them into build/finewine-runtime/lib/steam-bridge
 #   scripts/build-steam-bridge.sh all       everything above, in order
 #
-# Env: BUILD_DIR (default ./build), JOBS, FINEWINE_UNLOCKED (see finewine-sources.lock),
+# Env: BUILD_DIR (default ./build), JOBS,
 #      LLVM_MINGW (an llvm-mingw folder to use instead of downloading the pinned one)
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"

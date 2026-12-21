@@ -6,7 +6,6 @@
 "app.title" = "FineWine 補丁工具";
 "app.subtitle" = "建立帶有專屬相容性補丁的 CrossOver %1$@，以便在 Apple 晶片 (Apple Silicon) 上流暢運行《明日方舟：終末地》。";
 "app.unofficial_disclaimer" = "非官方工具 — 與 CodeWeavers、鷹角網絡 (Gryphline/Hypergryph)、騰訊或 Apple 無隸屬關係。需要您自備授權版 CrossOver %1$@ 以及正版遊戲客戶端。";
-"app.telemetry_notice" = "應用程式絕不會自動傳送使用情況統計。在每次補丁或自動化設定完成後，會彈出對話框展示完全匿名的報告內容並由您確認是否傳送。";
 "app.licenses" = "開源許可…";
 "app.buy_crossover" = "購買 CrossOver…";
 "app.language" = "語言 (Language)";

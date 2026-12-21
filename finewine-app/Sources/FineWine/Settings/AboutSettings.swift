@@ -88,14 +88,7 @@ private struct AboutBuildCard: View {
                 if details.identity.commit.isEmpty {
                     Text(l10n.tr("about.not_recorded")).foregroundStyle(.secondary)
                 } else {
-                    HStack(spacing: 8) {
-                        Text(String(details.identity.commit.prefix(12))).font(.callout.monospaced()).textSelection(.enabled)
-                        if let url = commitURL {
-                            Link(destination: url) { Image(systemName: "arrow.up.right.square") }
-                                .help(l10n.tr("about.view_commit"))
-                                .accessibilityLabel(l10n.tr("about.view_commit"))
-                        }
-                    }
+                    Text(String(details.identity.commit.prefix(12))).font(.callout.monospaced()).textSelection(.enabled)
                 }
             }
             InfoLine(label: l10n.tr("about.built"), value: builtText)
@@ -116,9 +109,6 @@ private struct AboutBuildCard: View {
     }
 
     private var channelName: String {
-        if let channel = UpdateChannel(rawValue: details.identity.channel) {
-            return l10n.tr("update.channel_\(channel.rawValue)")
-        }
         return details.identity.channel == "dev" ? l10n.tr("about.channel_dev") : details.identity.channel
     }
 
@@ -130,12 +120,6 @@ private struct AboutBuildCard: View {
     private var architectureText: String {
         let all = details.architectures.isEmpty ? [details.runningArchitecture] : details.architectures
         return all.joined(separator: ", ")
-    }
-
-    private var commitURL: URL? {
-        let commit = details.identity.commit
-        guard commit.count >= 7, commit.allSatisfy(\.isHexDigit) else { return nil }
-        return URL(string: "https://github.com/\(UpdateChecker.repository)/commit/\(commit)")
     }
 
     /// The build in plain text, for a bug report.

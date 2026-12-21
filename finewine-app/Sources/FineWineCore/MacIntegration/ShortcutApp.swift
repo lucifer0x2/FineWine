@@ -2,9 +2,9 @@ import Foundation
 
 /// Builds the small `.app` that stands in for a Windows program in Finder, Launchpad and the
 /// Dock. The app holds no Wine code: its executable is a one-line script that opens a
-/// `finewine://launch` link, which the running FineWine app handles.
+/// `finewine-local://launch` link, which the running FineWine app handles.
 public struct ShortcutAppBuilder {
-    public static let bundleIDPrefix = "io.github.stoicswe.FineWine.shortcut."
+    public static let bundleIDPrefix = "io.github.lucifer0x2.FineWine.shortcut."
     /// Info.plist key that marks a bundle as one of ours and records what it launches.
     public static let markerKey = "FineWineShortcut"
 

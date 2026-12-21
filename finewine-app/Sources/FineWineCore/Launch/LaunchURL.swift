@@ -1,6 +1,6 @@
 import Foundation
 
-/// The `finewine://` links shortcut apps use to ask the running FineWine to do something.
+/// The `finewine-local://` links shortcut apps use to ask the running FineWine to do something.
 public enum LaunchURL: Equatable, Sendable {
     /// Start a program in a prefix.
     case launch(prefix: UUID, program: UUID)
@@ -8,7 +8,7 @@ public enum LaunchURL: Equatable, Sendable {
     /// (`programs`, `configuration`, `tools`, `details`).
     case show(prefix: UUID, section: String? = nil)
 
-    public static let scheme = "finewine"
+    public static let scheme = "finewine-local"
 
     public init?(url: URL) {
         guard url.scheme?.lowercased() == Self.scheme,

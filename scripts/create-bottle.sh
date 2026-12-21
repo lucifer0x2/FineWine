@@ -111,7 +111,7 @@ else
   done
   echo "Creating bottle '$BOTTLE' (Windows 11 64-bit) with ${APP}…"
   "$CXR/bin/cxbottle" --bottle "$BOTTLE" --create --template win11_64 \
-    --description "Arknights: Endfield (Endfield_FineWine)" "${params[@]}" \
+    --description "Arknights: Endfield (Local Patcher)" "${params[@]}" \
     || { echo "ERROR: cxbottle failed to create '$BOTTLE'" >&2; exit 1; }
   echo "Created bottle '$BOTTLE':"
 fi

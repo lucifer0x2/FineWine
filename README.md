@@ -1,6 +1,10 @@
-[![build](https://github.com/stoicswe/Endfield_FineWine/actions/workflows/build.yml/badge.svg)](https://github.com/stoicswe/Endfield_FineWine/actions/workflows/build.yml) [![nightly](https://github.com/stoicswe/Endfield_FineWine/actions/workflows/nightly.yml/badge.svg)](https://github.com/stoicswe/Endfield_FineWine/actions/workflows/nightly.yml) [![Generate Wiki Documentation](https://github.com/stoicswe/Endfield_FineWine/actions/workflows/update-wiki.yml/badge.svg)](https://github.com/stoicswe/Endfield_FineWine/actions/workflows/update-wiki.yml)
+# FineWine Local
 
-# FineWine — Gaming Compatibility on Apple Silicon (ARM)
+Independent fork for local builds. Changes from the original project are imported only at the owner's explicit request. The app uses local runtimes and has no release feed, updater or statistics submission. Release workflows require manual dispatch.
+
+The fork has its own bundle identifiers, shortcut scheme and default support directory. Existing installations and shortcuts stay in place. Build the local app in a separate location and recreate shortcuts for it. The full runtime build still uses external sources listed in `finewine-sources.lock`. Review them before building.
+
+For Identity V, use the [minimal locked build](scripts/identityv/README.md). The full build below includes components that the Identity V launcher does not request.
 
 ![fine_wine_ui](./docs/images/fine_wine_ui.png)
 
@@ -9,7 +13,7 @@ Run **Arknights: Endfield** and other Windows games on an Apple Silicon Mac. Thi
 - **[FineWine](#finewine-standalone)** — a standalone menu bar app with its own Wine. It needs no CrossOver and no Rosetta 2, and it runs many games, not just Endfield.
 - **[FineWine Patcher](#finewine-patcher)** — an app that patches a copy of your licensed CrossOver so Endfield's protection and the **ACE anti-cheat** run on macOS as they do on Windows. It supports **Arknights: Endfield only**.
 
-Project website: **[endfield-finewine.web.app](https://endfield-finewine.web.app)**
+The original project history, authorship, licence notices and historical engineering notes are preserved. Follow this fork's instructions for builds and updates.
 
 > [!WARNING]
 > Both are provided as-is. Neither bypasses anti-cheat: they change the Wine environment so that the game's own anti-cheat services run uninterrupted. Using them is your choice and the risk is yours.
@@ -57,7 +61,7 @@ How to build it, how it is put together, and the licences and upstream projects 
 
 ### Quick start
 
-1. Download the newest **FineWine** zip from the [releases page](https://github.com/stoicswe/Endfield_FineWine/releases), unzip it and move `FineWine.app` to `/Applications`.
+1. Use a trusted local build of `FineWine.app` with a reviewed runtime. See [Build](finewine-app/README.md#build).
 2. Open it. FineWine lives in the menu bar; its main window opens from there.
 3. Click **Add New** (**+**) in the window's toolbar and choose **New Prefix**. Give it a name, and keep **FineWine Defaults** or pick one of your own profiles. What a game needs (Arknights: Endfield's included) is applied automatically.
 4. Right-click the prefix, choose **Run Installer…** and select the game's Windows installer. The programs it installs appear in the prefix's list.
@@ -89,7 +93,7 @@ How to build it, how the patches work, and the licences and upstream projects of
    ```bash
    softwareupdate --install-rosetta --agree-to-license
    ```
-2. Download the newest **FineWine Patcher** from the [releases page](https://github.com/stoicswe/Endfield_FineWine/releases) and open it.
+2. Open a local build of **FineWine Patcher** with locally staged modules.
 3. Choose **Automated Setup…**. It:
    - creates the patched copy, `/Applications/CrossOver_Endfield_Patch.app`;
    - optionally installs Apple's GPTK4 / D3DMetal 4 from a copy you download yourself;

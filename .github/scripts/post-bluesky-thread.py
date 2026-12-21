@@ -14,7 +14,7 @@ release, or the commit list for a nightly. Long bodies are split into <=300-char
 
 Configuration (all read from the environment):
 
-    BLUESKY_HANDLE          account handle, e.g. endfield-finewine.bsky.social  [repo variable]
+    BLUESKY_HANDLE          account handle, e.g. example.bsky.social  [repo variable]
     BLUESKY_APP_PASSWORD    app password from Settings -> App Passwords          [repo secret]
     BLUESKY_PDS             optional PDS base URL (default https://bsky.social) [repo variable]
 

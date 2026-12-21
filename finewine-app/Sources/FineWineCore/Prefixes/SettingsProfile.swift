@@ -73,7 +73,7 @@ public struct ProfileStore {
     /// The extension of a shared profile file.
     public static let fileExtension = "finewine"
     /// The uniform type of a shared profile file (declared in the app's Info.plist).
-    public static let typeIdentifier = "io.github.stoicswe.finewine.profile"
+    public static let typeIdentifier = "io.github.lucifer0x2.finewine.profile"
 
     /// What a `.finewine` file holds: a marker, a format version, and the profile.
     struct SharedFile: Codable {

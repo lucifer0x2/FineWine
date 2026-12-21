@@ -177,7 +177,7 @@ def request_json(
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {
         "Content-Type": "application/json",
-        "User-Agent": "EndfieldFineWine-ReleaseBot/1.0",
+        "User-Agent": "FineWineLocal-ReleaseBot/1.0",
     }
     if token:
         headers["Authorization"] = f"Bot {token}"

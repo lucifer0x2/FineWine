@@ -387,7 +387,7 @@ final class RuntimeStoreTests: XCTestCase {
 
     func testRuntimeRegeneratorInspection() throws {
         let sandbox = Sandbox()
-        let fakeRepo = sandbox.root.appendingPathComponent("Endfield_FineWine", isDirectory: true)
+        let fakeRepo = sandbox.root.appendingPathComponent("LocalFork", isDirectory: true)
         let scriptsDir = fakeRepo.appendingPathComponent("scripts", isDirectory: true)
         try FileManager.default.createDirectory(at: scriptsDir, withIntermediateDirectories: true)
         let script = scriptsDir.appendingPathComponent("build-finewine-runtime.sh")

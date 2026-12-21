@@ -52,19 +52,20 @@ final class SteamPlayTests: XCTestCase {
         try tool.install(app: app)
         XCTAssertTrue(tool.isInstalled)
         XCTAssertEqual(tool.appPath, app.path)
-        XCTAssertEqual(tool.directory.lastPathComponent, "finewine-proton")
+        XCTAssertEqual(tool.directory.lastPathComponent, "finewine-local-proton")
         // not a name the other tools clean up, and one Steam maps Cloud folders for
         XCTAssertFalse(SteamTool.name.hasPrefix("notproton"))
         XCTAssertFalse(SteamTool.name.hasPrefix("bridgeplay"))
         XCTAssertTrue(SteamTool.name.contains("proton"))
         let declaration = try String(contentsOf: tool.directory.appendingPathComponent("compatibilitytool.vdf"), encoding: .utf8)
-        XCTAssertTrue(declaration.contains("\"finewine-proton\""))
+        XCTAssertTrue(declaration.contains("\"finewine-local-proton\""))
         XCTAssertTrue(declaration.contains("\"to_oslist\" \"macos\""))
         let run = tool.directory.appendingPathComponent("run")
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: run.path))
         let script = try String(contentsOf: run, encoding: .utf8)
         XCTAssertTrue(script.contains(#"'/Applications/Fine'\''Wine.app'"#), "the app's path is quoted for the shell")
         XCTAssertTrue(script.contains("--steam-run \"$@\""))
+        XCTAssertFalse(script.contains("/Applications/FineWine.app"))
 
         // the script is valid shell and answers Steam's question about the prefix folder
         let check = Process()
@@ -138,8 +139,8 @@ final class SteamPlayTests: XCTestCase {
         sandbox.write("\"AppState\"\n{\n\t\"name\"\t\t\"Portal 2\"\n}\n", to: client.root.appendingPathComponent("steamapps/appmanifest_620.acf"))
         func block(_ id: String, _ lines: String...) -> String { "\t\"\(id)\"\n\t{\n" + lines.map { "\t\t\($0)\n" }.joined() + "\t}\n" }
         sandbox.write("\"InstallConfigStore\"\n{\n\t\"CompatToolMapping\"\n\t{\n"
-            + block("400", "\"name\"\t\t\"finewine-proton\"", "\"config\"\t\t\"\"")
-            + block("620", "\"name\"\t\t\"finewine-proton\"")
+            + block("400", "\"name\"\t\t\"finewine-local-proton\"", "\"config\"\t\t\"\"")
+            + block("620", "\"name\"\t\t\"finewine-local-proton\"")
             + block("730", "\"name\"\t\t\"notproton-26.3\"")
             + "\t}\n}\n", to: client.root.appendingPathComponent("config/config.vdf"))
         sandbox.write("\"UserLocalConfigStore\"\n{\n\t\"apps\"\n\t{\n"
@@ -681,7 +682,7 @@ extension SteamPlayTests {
             XCTAssertNotNil(id.range(of: "^NOTPROTON_ENV_FINEWINE_[A-Z0-9_]+$", options: .regularExpression), id)
             XCTAssertLessThan(section.utf8.count, 4096, id)
             let lines = section.split(separator: "\n").dropFirst()
-            XCTAssertTrue(lines.contains("tools       = finewine-proton"), id)
+            XCTAssertTrue(lines.contains("tools       = finewine-local-proton"), id)
             XCTAssertTrue(lines.contains("section     = dev"), id)
             XCTAssertTrue(lines.contains("type        = choice"), id)
             let choices = lines.filter { $0.hasPrefix("choice") }

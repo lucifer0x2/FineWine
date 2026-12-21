@@ -73,9 +73,13 @@ cmd_llvm(){
   log "Building LLVM 15 static libraries (once, about 20 minutes)"
   rm -rf "$BUILD_DIR/dxmt-llvm-project" "$BUILD_DIR/dxmt-llvm-build"
   # The tag is fetched by name and then checked against the pinned commit.
-  git init -q "$BUILD_DIR/dxmt-llvm-project"
-  git -C "$BUILD_DIR/dxmt-llvm-project" fetch -q --depth 1 https://github.com/llvm/llvm-project.git "refs/tags/$DXMT_LLVM_TAG"
-  git -C "$BUILD_DIR/dxmt-llvm-project" checkout -q FETCH_HEAD
+  if [ "${IDV_PROFILE:-}" = minimal ]; then
+    mv "$BUILD_DIR/llvm-input" "$BUILD_DIR/dxmt-llvm-project"
+  else
+    git init -q "$BUILD_DIR/dxmt-llvm-project"
+    git -C "$BUILD_DIR/dxmt-llvm-project" fetch -q --depth 1 https://github.com/llvm/llvm-project.git "refs/tags/$DXMT_LLVM_TAG"
+    git -C "$BUILD_DIR/dxmt-llvm-project" checkout -q FETCH_HEAD
+  fi
   lock_check "LLVM $DXMT_LLVM_TAG" "$(git -C "$BUILD_DIR/dxmt-llvm-project" rev-parse HEAD)" "$DXMT_LLVM_COMMIT"
   cmake -B "$BUILD_DIR/dxmt-llvm-build" -S "$BUILD_DIR/dxmt-llvm-project/llvm" -G Ninja \
     -DCMAKE_INSTALL_PREFIX="$LLVM" -DCMAKE_OSX_ARCHITECTURES=arm64 -DLLVM_HOST_TRIPLE=arm64-apple-darwin \
@@ -125,8 +129,10 @@ cmd_build(){
   rm -rf "$OBJ" "$STAGE"
   # Paths are given in absolute, normalised form: meson rejects one that looks like it points
   # into the source tree.
-  ( cd "$SRC" && meson setup --cross-file "$CROSS_FILE" -Dnative_llvm_path="$LLVM" \
-      -Dwine_build_path="$WINE_OBJ" -Denable_nvapi=true -Denable_nvngx=true \
+  local nv=true
+  [ "${IDV_PROFILE:-}" != minimal ] || nv=false
+  ( cd "$SRC" && meson setup --wrap-mode=nodownload --cross-file "$CROSS_FILE" -Dnative_llvm_path="$LLVM" \
+      -Dwine_build_path="$WINE_OBJ" -Denable_nvapi="$nv" -Denable_nvngx="$nv" \
       "$OBJ" --buildtype release --prefix "$STAGE" --strip ) \
     > "$BUILD_DIR/dxmt-setup.log" 2>&1 || die "meson setup failed, see $BUILD_DIR/dxmt-setup.log"
   meson compile -C "$OBJ" > "$BUILD_DIR/dxmt-compile.log" 2>&1 || die "build failed, see $BUILD_DIR/dxmt-compile.log"
@@ -146,7 +152,7 @@ build_32(){
   fi
   log "Building DXMT's Windows DLLs for 32-bit programs"
   [ -x "$MINGW/bin/i686-w64-mingw32-gcc" ] || die "llvm-mingw has no 32-bit compiler: run scripts/build-fex.sh toolchain"
-  ( cd "$SRC" && meson setup --cross-file "$SRC/build-win32.txt" -Dnative_llvm_path="$LLVM" \
+  ( cd "$SRC" && meson setup --wrap-mode=nodownload --cross-file "$SRC/build-win32.txt" -Dnative_llvm_path="$LLVM" \
       -Dwine_build_path="$WINE_OBJ" "$OBJ32" --buildtype release --prefix "$STAGE32" --strip ) \
     > "$BUILD_DIR/dxmt-setup-32.log" 2>&1 || die "meson setup (32-bit) failed, see $BUILD_DIR/dxmt-setup-32.log"
   meson compile -C "$OBJ32" > "$BUILD_DIR/dxmt-compile-32.log" 2>&1 || die "32-bit build failed, see $BUILD_DIR/dxmt-compile-32.log"
@@ -171,7 +177,7 @@ sign_nvngx(){
   local in="$1" out="$2" tmp
   command -v osslsigncode >/dev/null || die "osslsigncode is needed to sign nvngx.dll: brew install osslsigncode"
   command -v openssl >/dev/null || die "openssl is needed to sign nvngx.dll"
-  lock_check_brew osslsigncode "${BREW_OSSLSIGNCODE_MAJOR:-}"
+  lock_check_brew osslsigncode "$BREW_OSSLSIGNCODE_VERSION"
   tmp="$(mktemp -d)"
   cat > "$tmp/cert.cnf" <<'CNF'
 [req]
@@ -215,8 +221,10 @@ cmd_install(){
   # system32, so like the Metal bridge they have to be among Wine's own DLLs. They stay inert
   # unless DXMT_ENABLE_NVEXT=1 is set, which FineWine does for a prefix with "DLSS through
   # MetalFX" on: DXMT then registers nvngx.dll where the DLSS SDK inside a game looks for it.
-  cp "$STAGE/aarch64-windows/nvapi64.dll" "$pe/"
-  sign_nvngx "$STAGE/aarch64-windows/nvngx.dll" "$pe/nvngx.dll"
+  if [ "${IDV_PROFILE:-}" != minimal ]; then
+    cp "$STAGE/aarch64-windows/nvapi64.dll" "$pe/"
+    sign_nvngx "$STAGE/aarch64-windows/nvngx.dll" "$pe/nvngx.dll"
+  fi
   cp "$STAGE/aarch64-unix/winemetal.so" "$unix/winemetal.so"
   install_name_tool -add_rpath "@loader_path/../.." "$unix/winemetal.so" 2>/dev/null || true
   codesign --force --sign - "$unix/winemetal.so" 2>/dev/null

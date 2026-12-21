@@ -13,7 +13,7 @@ enum PrefixSection: String, CaseIterable, Identifiable {
     case programs, configuration, files, details
     var id: String { rawValue }
 
-    /// The section's name in a `finewine://show` link.
+    /// The section's name in a `finewine-local://show` link.
     var linkName: String { rawValue }
 
     var title: String {
@@ -121,8 +121,7 @@ struct MainWindow: View {
                 if let panel {
                     SpotlightPanel(kind: panel, prefix: shownPrefix, close: { self.panel = nil },
                                    newPrefix: { self.panel = nil; showingNewPrefix = true },
-                                   importBottle: { self.panel = nil; showingBottleImport = true },
-                                   openSettings: { self.panel = nil; openSettings() })
+                                   importBottle: { self.panel = nil; showingBottleImport = true })
                         .transition(.opacity.combined(with: .scale(scale: 0.97)))
                 }
             }
@@ -651,7 +650,7 @@ struct NewPrefixSheet: View {
 
 /// The categories of FineWine's settings, listed beside them as in the Mac's System Settings.
 enum SettingsCategory: String, CaseIterable, Identifiable {
-    case general, appearance, runtimes, updates, shaders, storage, steam, discord, support, about
+    case general, appearance, runtimes, shaders, storage, steam, discord, support, about
     var id: String { rawValue }
 
     var title: String {
@@ -659,7 +658,6 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .general: return tr("shell.config_general")
         case .appearance: return tr("config.appearance_card")
         case .runtimes: return tr("settings.runtimes_card")
-        case .updates: return tr("update.card")
         case .shaders: return tr("shaderprep.card")
         case .storage: return tr("settings.storage_category")
         case .steam: return tr("steam.card")
@@ -674,7 +672,6 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .general: return "gearshape.fill"
         case .appearance: return "paintpalette.fill"
         case .runtimes: return "cpu.fill"
-        case .updates: return "arrow.triangle.2.circlepath"
         case .shaders: return "wand.and.stars"
         case .storage: return "externaldrive.fill"
         case .steam: return "gamecontroller.fill"
@@ -689,7 +686,6 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .general: return .gray
         case .appearance: return .purple
         case .runtimes: return .blue
-        case .updates: return .green
         case .shaders: return .orange
         case .storage: return .gray
         case .steam: return .indigo
@@ -705,11 +701,10 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .general: return ["app.show_in_finder", "settings.currently_opens_with", "settings.general_card", "settings.language_card", "settings.language_label", "settings.login_item", "settings.open_with_finewine_desc", "settings.open_with_finewine_title", "settings.prefixes_logs_row", "settings.shortcuts_row", "settings.status_card", "settings.status_toggle_desc", "settings.status_toggle_title", "settings.when_opened_desc", "settings.when_opened_label", "settings.win_files_card", "settings.win_files_footnote"]
         case .appearance: return ["config.appearance_card", "settings.accent_color", "settings.appearance_footnote", "settings.icon_style", "settings.icon_style_color", "settings.icon_style_desc", "settings.icon_style_monochrome", "settings.appearance_preview"]
         case .runtimes: return ["dialog.choose_runtime_folder", "main.add_runtime_btn", "runtime_regen.action_btn", "settings.no_runtimes", "settings.runtimes_card", "settings.runtimes_footnote"]
-        case .updates: return ["update.automatic_desc", "update.automatic_title", "update.card", "update.card_footnote", "update.channel_beta", "update.channel_detail", "update.channel_label", "update.channel_nightly", "update.channel_release", "update.check_now", "update.checking", "update.current_build", "update.downloading_title", "update.installing_title", "update.last_checked", "update.never_checked", "update.status_available", "update.view"]
         case .shaders: return ["shaderprep.card", "shaderprep.footnote", "shaderprep.icloud_desc", "shaderprep.icloud_title", "shaderprep.icloud_unavailable", "shaderprep.notify_import", "shaderprep.offer", "shaderprep.prepare_desc", "shaderprep.prepare_title"]
         case .storage: return ["app.show_in_finder", "drive.card", "drive.card_footnote", "drive.default_detail", "drive.default_label", "drive.forget", "drive.forget_help", "drive.free", "drive.name_not_connected", "drive.prefix_count", "drive.prefix_count_single", "drive.show_disconnected_desc", "drive.show_disconnected_title", "drive.status_connected", "drive.status_not_connected", "drive.this_mac", "snapshot.card", "snapshot.count", "snapshot.on_this_mac", "snapshot.orphans_title", "snapshot.settings_footnote"]
         case .steam: return ["app.remove", "shell.search", "shell.search_clear", "steam.card", "steam.footnote", "steam.hide_prefixes_desc", "steam.hide_prefixes_title", "steam.install", "steam.install_again", "steam.launch_options_problem", "steam.status_installed", "steam.status_no_bridge", "steam.status_no_enabler", "steam.status_no_steam", "steam.status_ready", "steam.tool_label", "steamsettings.launch_options_hint", "steamsettings.status_no_notproton", "steamsettings.status_off", "steamsettings.status_on", "steamsettings.status_too_old"]
-        case .discord: return ["settings.discord_app_id", "settings.discord_app_id_placeholder", "settings.discord_auto_desc", "settings.discord_auto_title", "settings.discord_card", "settings.discord_choose_btn", "settings.discord_footnote", "settings.discord_toggle_desc", "settings.discord_toggle_title"]
+        case .discord: return ["settings.discord_app_id", "settings.discord_auto_title", "settings.discord_card", "settings.discord_choose_btn", "settings.discord_toggle_desc", "settings.discord_toggle_title"]
         case .support: return ["menu.donate", "settings.donate_row_desc", "settings.donate_row_label", "settings.donate_tooltip", "settings.support_card", "settings.support_footnote"]
         case .about: return ["about.architecture", "about.built", "about.card_app", "about.card_licenses", "about.card_runtimes", "about.channel", "about.commit", "about.components", "about.copy_details", "about.graphics", "about.macos_minimum", "about.sdk", "about.version", "about.wine_version"]
         }
@@ -791,7 +786,7 @@ struct SettingsView: View {
 
     private var discordStatus: String {
         if !model.showsDiscordPresence { return l10n.tr("settings.discord_status_off") }
-        if !model.automaticDiscordApplicationID && model.discordApplicationID.isEmpty {
+        if !model.automaticDiscordApplicationID && model.customDiscordApplicationID.isEmpty {
             return l10n.tr("settings.discord_status_needed")
         }
         switch model.discordState {
@@ -946,8 +941,6 @@ struct SettingsView: View {
                                 if runtime.id != model.runtimes.last?.id { Divider() }
                             }
                             Divider()
-                            RuntimeDownloadsSection()
-                            Divider()
                             HStack(spacing: 8) {
                                 Button(l10n.tr("runtime_regen.action_btn")) {
                                     showingRegenerateRuntime = true
@@ -959,8 +952,6 @@ struct SettingsView: View {
                                 .fwButton()
                             }
                         }
-                    case .updates:
-                        UpdatesCard()
                     case .shaders:
                         ShaderPreparationCard()
                     case .storage:
@@ -969,8 +960,7 @@ struct SettingsView: View {
                     case .steam:
                         SteamCard()
                     case .discord:
-                        Card(title: l10n.tr("settings.discord_card"), symbol: "bubble.left.and.bubble.right",
-                             footnote: l10n.tr("settings.discord_footnote")) {
+                        Card(title: l10n.tr("settings.discord_card"), symbol: "bubble.left.and.bubble.right") {
                             Toggle(isOn: Binding(get: { model.showsDiscordPresence }, set: { model.showsDiscordPresence = $0 })) {
                                 Text(l10n.tr("settings.discord_toggle_title"))
                                 Text(l10n.tr("settings.discord_toggle_desc"))
@@ -978,7 +968,6 @@ struct SettingsView: View {
                             Divider()
                             Toggle(isOn: Binding(get: { model.automaticDiscordApplicationID }, set: { model.automaticDiscordApplicationID = $0 })) {
                                 Text(l10n.tr("settings.discord_auto_title"))
-                                Text(l10n.tr("settings.discord_auto_desc"))
                             }
                             Divider()
                             Row(label: l10n.tr("settings.discord_app_id"), detail: discordStatus) {
@@ -986,7 +975,7 @@ struct SettingsView: View {
                                     Pill(text: l10n.tr("settings.discord_auto_badge"), symbol: "sparkles", tint: Look.accent)
                                 } else {
                                     HStack(spacing: 8) {
-                                        TextField(l10n.tr("settings.discord_app_id_placeholder"),
+                                        TextField(l10n.tr("settings.discord_app_id"),
                                                   text: Binding(get: { model.customDiscordApplicationID },
                                                                 set: { model.customDiscordApplicationID = $0 }))
                                             .textFieldStyle(.roundedBorder)
@@ -1559,12 +1548,6 @@ private struct DiscordApplicationPickerSheet: View {
             Divider()
 
             HStack {
-                if !model.customDiscordApplicationID.isEmpty {
-                    Button(l10n.tr("settings.discord_picker_use_builtin")) {
-                        model.customDiscordApplicationID = ""
-                        dismiss()
-                    }
-                }
                 Spacer()
                 Button(l10n.tr("app.cancel")) { dismiss() }
                     .keyboardShortcut(.cancelAction)

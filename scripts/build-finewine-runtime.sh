@@ -15,7 +15,7 @@
 #            (patches/runtime/0043) through FEX's 32-bit front end
 #
 # Usage:
-#   scripts/build-finewine-runtime.sh deps       # Homebrew build dependencies
+#   scripts/build-finewine-runtime.sh deps       # check preinstalled build tools
 #   scripts/build-finewine-runtime.sh fetch      # clone the Wine source
 #   scripts/build-finewine-runtime.sh apply      # apply the patch series
 #   scripts/build-finewine-runtime.sh configure
@@ -43,12 +43,12 @@
 #
 # Env: BUILD_DIR (default ./build), JOBS (default: all cores), WINE_TAG, RUNTIME_VERSION
 #      (default 1; part of the runtime's id and, unless 1, of its name: CI sets the release
-#      version, so runtimes of different releases can be installed side by side), WINE_SRC_DIR (use an existing Wine checkout
-#      instead of cloning; it is copied, never modified), KOSMICKRISP=0 (package without
+#      version, so runtimes of different releases can be installed side by side),
+#      KOSMICKRISP=0 (package without
 #      KosmicKrisp and vkd3d-proton even when they are built).
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-. "$REPO/scripts/lib/sources-lock.sh"; lock_load   # WINE_TAG, WINE_COMMIT, BREW_*_MAJOR
+. "$REPO/scripts/lib/sources-lock.sh"; lock_load
 # The oldest macOS the runtime runs on; newer functions only behind a check
 # (scripts/lib/macos-gated-apis.txt, enforced by scripts/lib/check-runtime-compat.sh in
 # `package`). One part has a newer minimum of its own, macOS 26: the KosmicKrisp driver in
@@ -89,32 +89,23 @@ toolchain(){
 }
 
 cmd_deps(){
-  log "Installing build dependencies with Homebrew"
-  "$BREW" install bison pkgconf llvm lld molten-vk
+  # Tool installation is deliberately separate from building a runtime.
   check_tools
 }
 
-# The Homebrew tools that shape what is built, against the major versions in the lock file.
 check_tools(){
-  lock_check_brew llvm "${BREW_LLVM_MAJOR:-}"
-  lock_check_brew lld "${BREW_LLD_MAJOR:-}"
-  lock_check_brew bison "${BREW_BISON_MAJOR:-}"
+  lock_check_brew llvm "$BREW_LLVM_VERSION"
+  lock_check_brew lld "$BREW_LLD_VERSION"
+  lock_check_brew bison "$BREW_BISON_VERSION"
 }
 
 cmd_fetch(){
   log "Fetching Wine ($WINE_TAG)"
   mkdir -p "$BUILD_DIR"; rm -rf "$SRC"
-  if [ -n "${WINE_SRC_DIR:-}" ]; then
-    [ -d "$WINE_SRC_DIR" ] || die "WINE_SRC_DIR not found: $WINE_SRC_DIR"
-    cp -R "$WINE_SRC_DIR" "$SRC"
-    git -C "$SRC" checkout -q -- . 2>/dev/null || true
-    git -C "$SRC" clean -qfdx 2>/dev/null || true
-  else
-    git init -q "$SRC"
-    git -C "$SRC" fetch -q --depth 1 https://gitlab.winehq.org/wine/wine.git "refs/tags/$WINE_TAG"
-    git -C "$SRC" checkout -q FETCH_HEAD
-  fi
-  [ -n "${WINE_SRC_DIR:-}" ] || lock_check "Wine $WINE_TAG" "$(git -C "$SRC" rev-parse HEAD)" "${WINE_COMMIT:-}"
+  git init -q "$SRC"
+  git -C "$SRC" fetch -q --depth 1 https://gitlab.winehq.org/wine/wine.git "refs/tags/$WINE_TAG"
+  git -C "$SRC" checkout -q FETCH_HEAD
+  lock_check "Wine $WINE_TAG" "$(git -C "$SRC" rev-parse HEAD)" "$WINE_COMMIT"
   echo "source: $SRC ($(cat "$SRC/VERSION"), $(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo 'not a git tree'))"
 }
 
@@ -159,7 +150,7 @@ cmd_apply(){
   place_finewine_icon
   # The bridge to the Mac's Steam is two more modules in the Wine tree (see
   # scripts/build-steam-bridge.sh). They go in before configure, which lists what is built.
-  if [ "${STEAM_BRIDGE:-1}" != 0 ]; then
+  if [ "${IDV_PROFILE:-}" != minimal ] && [ "${STEAM_BRIDGE:-1}" != 0 ]; then
     "$REPO/scripts/build-steam-bridge.sh" fetch
     "$REPO/scripts/build-steam-bridge.sh" place
   fi
@@ -182,7 +173,11 @@ cmd_configure(){
   # and reference counts are made of; the default, a 2011 baseline, uses retry loops for them
   # (measured: 1.5 times slower, tests/runtime/bench.c). Not -mcpu=apple-m1: clang 23 fails on
   # Wine's exception-handling code with it ("Failed to evaluate function length in SEH unwind info").
-  local PE_CFLAGS="-g -O2 -march=armv8.4-a"
+  local PE_CFLAGS="-g -O2 -march=armv8.4-a" media=(--with-gstreamer)
+  if [ "${IDV_PROFILE:-}" = minimal ]; then
+    media=(--without-gstreamer --without-ffmpeg)
+    export PKG_CONFIG_LIBDIR="$DEPS/lib/pkgconfig"
+  fi
   ( cd "$OBJ" && "$SRC/configure" --build=aarch64-apple-darwin --host=aarch64-apple-darwin \
         x86_64_CC=clang i386_CC=clang \
         aarch64_CFLAGS="$PE_CFLAGS" arm64ec_CFLAGS="$PE_CFLAGS" \
@@ -190,10 +185,16 @@ cmd_configure(){
         PKG_CONFIG_PATH="$DEPS/lib/pkgconfig:$hb/lib/pkgconfig" CPPFLAGS="-I$DEPS/include -I$hb/include" \
         LDFLAGS="-L$DEPS/lib -L$hb/lib" --with-sdl \
         --enable-archs=arm64ec,aarch64,i386 --prefix=/ --disable-tests \
-        --without-x --without-krb5 --with-gstreamer --without-gphoto --without-sane --without-pcap \
+        --without-x --without-krb5 "${media[@]}" --without-gphoto --without-sane --without-pcap \
         --without-usb --without-cups --without-opencl --without-pcsclite --without-dbus --without-netapi
   ) > "$BUILD_DIR/configure-runtime.log" 2>&1 || die "configure failed, see $BUILD_DIR/configure-runtime.log"
-  # configure looks for libvulkan; on macOS Vulkan is MoltenVK, which the runtime bundles.
+  if [ "${IDV_PROFILE:-}" = minimal ]; then
+    if grep -Eq '^#define (HAVE_FFMPEG|HAVE_GSTREAMER|HAVE_LIBAV[A-Z_]+) ' "$OBJ/include/config.h" ||
+       grep -Eq '^([A-Za-z0-9_]+_)?(CFLAGS|CPPFLAGS|LIBS|LDFLAGS) *=.*(/opt/homebrew/|-lavcodec|-lgstreamer)' "$OBJ/Makefile"; then
+      die "Wine picked up unapproved host libraries. See configure-runtime.log"
+    fi
+  fi
+  # configure looks for libvulkan; the patched driver can select KosmicKrisp at runtime.
   sed -i '' 's|/\* #undef SONAME_LIBMOLTENVK \*/|#define SONAME_LIBMOLTENVK "libMoltenVK.dylib"|' "$OBJ/include/config.h"
   grep -q '^x86_64_CC = clang' "$OBJ/Makefile" || die "configure did not take clang as the x86_64 compiler"
   grep -q '^i386_CC = clang' "$OBJ/Makefile" || die "configure did not take clang as the 32-bit compiler: 32-bit programs would not be built"
@@ -382,7 +383,9 @@ cmd_package(){
   # Wine opens SDL2 by the name it was linked under, without the patch level.
   [ -f "$OUT/lib/libSDL2-2.0.0.dylib" ] && ln -sf libSDL2-2.0.0.dylib "$OUT/lib/libSDL2-2.0.dylib"
   # MoltenVK: this repository's patched arm64 build when it exists, else Homebrew's.
-  if [ -f "$BUILD_DIR/moltenvk-out-finewine/libMoltenVK.dylib" ]; then
+  if [ "${IDV_PROFILE:-}" = minimal ]; then
+    echo "Identity V uses the dedicated KosmicKrisp driver"
+  elif [ -f "$BUILD_DIR/moltenvk-out-finewine/libMoltenVK.dylib" ]; then
     # MVK_FLAVOR=finewine scripts/build-moltenvk.sh: adds ray queries (patches/moltenvk).
     cp "$BUILD_DIR/moltenvk-out-finewine/libMoltenVK.dylib" "$OUT/lib/libMoltenVK.dylib"
   elif [ -f "$BUILD_DIR/moltenvk-out-aarch64/libMoltenVK.dylib" ]; then
@@ -441,21 +444,23 @@ JSON
   # FineWine runs programs that use Direct3D or Vulkan with it. Made after everything is
   # signed, so that the bundle is sealed with its final contents.
   "$REPO/scripts/lib/make-game-loader.sh" "$OUT/lib/wine/aarch64-unix" || die "could not make the game loader"
-  # The stand-in for the Steam client that some games need to find before they start.
-  "$REPO/scripts/lib/build-steam-helper.sh" "$OUT" || die "could not build the Steam helper"
-  # The program that lets Discord find a Windows game by its file name (runtime patch 0039).
-  "$REPO/scripts/lib/build-presence-helper.sh" "$OUT" "$MACOS_MIN" || die "could not build the presence helper"
-  # The app that posts programs' balloon messages as macOS notifications (runtime patch 0108).
-  "$REPO/scripts/lib/build-notification-helper.sh" "$OUT" "$MACOS_MIN" || die "could not build the notification helper"
-  # The program that answers Call of Duty's start-up questions (runtime-extras/dialog-answerer).
-  "$REPO/scripts/build-dialog-answerer.sh" "$OUT" || die "could not build the dialog answerer"
-  # The tool that names where a frozen program's threads are (runtime-extras/hang-snapshot,
-  # run by scripts/capture-hang.sh).
-  "$REPO/scripts/build-hang-snapshot.sh" "$OUT" || die "could not build the hang snapshot"
-  # The stand-in for Paradox's dowser.exe, which cannot load on macOS ARM64 (runtime-extras/paradox-dowser).
-  "$REPO/scripts/build-paradox-dowser.sh" "$OUT" || die "could not build the Paradox dowser stand-in"
-  # Wine Mono, Wine's .NET Framework, which installers' .NET custom actions and .NET programs need.
-  "$REPO/scripts/build-wine-mono.sh" "$OUT" || die "could not add Wine Mono"
+  if [ "${IDV_PROFILE:-}" != minimal ]; then
+    # The stand-in for the Steam client that some games need to find before they start.
+    "$REPO/scripts/lib/build-steam-helper.sh" "$OUT" || die "could not build the Steam helper"
+    # The program that lets Discord find a Windows game by its file name (runtime patch 0039).
+    "$REPO/scripts/lib/build-presence-helper.sh" "$OUT" "$MACOS_MIN" || die "could not build the presence helper"
+    # The app that posts programs' balloon messages as macOS notifications (runtime patch 0108).
+    "$REPO/scripts/lib/build-notification-helper.sh" "$OUT" "$MACOS_MIN" || die "could not build the notification helper"
+    # The program that answers Call of Duty's start-up questions (runtime-extras/dialog-answerer).
+    "$REPO/scripts/build-dialog-answerer.sh" "$OUT" || die "could not build the dialog answerer"
+    # The tool that names where a frozen program's threads are (runtime-extras/hang-snapshot,
+    # run by scripts/capture-hang.sh).
+    "$REPO/scripts/build-hang-snapshot.sh" "$OUT" || die "could not build the hang snapshot"
+    # The stand-in for Paradox's dowser.exe, which cannot load on macOS ARM64 (runtime-extras/paradox-dowser).
+    "$REPO/scripts/build-paradox-dowser.sh" "$OUT" || die "could not build the Paradox dowser stand-in"
+    # Wine Mono, Wine's .NET Framework, which installers' .NET custom actions and .NET programs need.
+    "$REPO/scripts/build-wine-mono.sh" "$OUT" || die "could not add Wine Mono"
+  fi
   # Packaging starts from an empty folder, so the two add-ons built by their own scripts are
   # put back when their builds exist: FEX (x64 programs) and DXMT (Direct3D 10 and 11 on Metal).
   if [ -f "$BUILD_DIR/fex-arm64ec/Bin/libarm64ecfex.dll" ]; then

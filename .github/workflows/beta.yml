@@ -1,44 +1,8 @@
-# beta.yml — beta pre-releases, built from `beta/*` branches.
-#
-# A beta is built like a nightly (the same build-wine reusable workflow, the same patcher
-# assets) but from a branch someone pushed on purpose, and it is numbered instead of being
-# stamped with a commit. It also carries FineWine.app with its Wine runtime inside, built from
-# source by build-finewine-full.yml: the app a user downloads, unzips and runs. It does not
-# touch the nightlies:
-#   - its tags are `beta_<UTC date>.<number>`, which the nightly's "what changed since the last
-#     nightly" lookup (`nightly_*`, `nightly-*`) never matches;
-#   - it has its own concurrency group, so a beta and a nightly neither queue behind nor
-#     cancel each other;
-#   - it is published as a pre-release, so it is never "the latest release", and the issue
-#     forms' version lists (full releases only) do not pick it up;
-#   - nothing is announced on Bluesky.
-#
-# Pipeline:
-#   1. `plan`    — gives the build its number: one more than the highest number among the
-#      existing `beta_*` tags, counted across all beta branches and all dates. A commit that
-#      already has a beta keeps that beta's number (a re-run does not publish a second one).
-#   2. `build`    — the build-wine reusable workflow at the pushed commit (the patcher and
-#      its Wine modules), and beside it
-#      `finewine` — build-finewine-full.yml (FineWine.app with its runtime; hours).
-#      If either fails nothing is published and the number is not used up.
-#   3. `release` — publishes FineWine.app's zip and the `patcher-app` and `wine-modules`
-#      artifacts as a new GitHub pre-release:
-#          title  Endfield FW <UTC date as YYYYMMDD> Beta <number>     e.g. Endfield FW 20261115 Beta 3
-#          tag    beta_<YYYYMMDD>.<number>                             e.g. beta_20261115.3
-#
-# Triggers: any push to a `beta/**` branch, creating one included, or a manual run on such a
-# branch (Actions → beta → Run workflow, choosing the branch).
+# This fork publishes beta builds only on manual dispatch.
 
 name: beta
 
 on:
-  push:
-    # Every push to a beta branch is meant as a beta, so there is no filter on which files
-    # changed. (There was one, and creating a beta branch at a commit main already had never
-    # started a build: against main, nothing had changed. A commit that already has its beta is
-    # still not built twice; the plan job sees to that.)
-    branches:
-      - 'beta/**'
   workflow_dispatch: # manual run: always builds and publishes, on the branch it is run from
 
 permissions:

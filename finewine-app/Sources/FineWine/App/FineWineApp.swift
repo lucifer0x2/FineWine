@@ -37,7 +37,7 @@ struct FineWineApp: App {
         .defaultSize(width: 980, height: 680)
         .windowToolbarStyle(.unified)
         // SwiftUI shows a window scene whenever the app is handed a file or a link. Opening a
-        // Windows program, or a shortcut app's finewine:// link, must not bring the manager up:
+        // Windows program, or a shortcut app's finewine-local:// link, must not bring the manager up:
         // the delegate handles those, and the manager is opened only when there is a reason.
         .handlesExternalEvents(matching: [])
         // SwiftUI lists every Window scene in the Window menu; FineWine's own Window items
@@ -46,20 +46,6 @@ struct FineWineApp: App {
         .commands {
             FineWineCommands()
         }
-
-        // An update of FineWine itself: what is new, and the download and installation.
-        Window(l10n.tr("update.window_title"), id: "update") {
-            UpdateWindow()
-                .environmentObject(model)
-                .environmentObject(l10n)
-                .environment(\.layoutDirection, l10n.layoutDirection)
-                .environment(\.locale, Locale(identifier: l10n.activeLanguageCode))
-                .tint(Look.accent)
-        }
-        .defaultSize(width: 640, height: 560)
-        .windowResizability(.contentMinSize)
-        .handlesExternalEvents(matching: [])
-        .commandsRemoved()
 
         Window(CrossOverTool.bottleSettings.title, id: "bottle-settings") {
             CrossOverToolsView(tool: .bottleSettings).tint(Look.accent)
@@ -125,13 +111,20 @@ struct ShellActions {
     let find: () -> Void
 }
 
+private enum ShellActionsKey: FocusedValueKey {
+    typealias Value = ShellActions
+}
+
 extension FocusedValues {
-    @Entry var shellActions: ShellActions?
+    var shellActions: ShellActions? {
+        get { self[ShellActionsKey.self] }
+        set { self[ShellActionsKey.self] = newValue }
+    }
 }
 
 /// FineWine's menus, arranged as Mac apps arrange theirs: making things in File, Find in Edit,
 /// sections and layout in View, the shown prefix's actions in Prefix, the utility windows in
-/// Window, and Help. Check for Updates sits under About; Settings and Quit are the system's.
+/// Window, Help, Settings and Quit.
 struct FineWineCommands: Commands {
     @ObservedObject private var l10n = LanguageManager.shared
     @ObservedObject private var model = AppModel.shared
@@ -143,12 +136,6 @@ struct FineWineCommands: Commands {
     private var idle: Bool { prefix.map { model.busy[$0.id] == nil } ?? false }
 
     var body: some Commands {
-        CommandGroup(after: .appInfo) {
-            Button(l10n.tr("update.check_menu")) {
-                Task { await UpdateModel.shared.check(manual: true) }
-            }
-        }
-
         // File
         CommandGroup(replacing: .newItem) {
             Button(l10n.tr("shell.add_prefix") + "…") { shell?.newPrefix() }
@@ -308,11 +295,6 @@ struct MenuBarLabel: View {
                     openWindow(id: "main")
                     NSApp.activate()
                 }
-                UpdateModel.shared.openUpdateWindow = {
-                    openWindow(id: "update")
-                    NSApp.activate()
-                }
-                UpdateModel.shared.start()
                 // First run: nothing to launch yet, so start in the manager. Not when FineWine was
                 // started to open a file, though: that file is about to get a prefix by itself,
                 // and the manager would only be in the way. The check waits a moment because the
@@ -348,7 +330,7 @@ extension MenuBarLabel {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
-        // Started by opening a file or a finewine:// link, as opposed to being started itself.
+        // Started by opening a file or a finewine-local:// link, as opposed to being started itself.
         if let event = NSAppleEventManager.shared().currentAppleEvent,
            event.eventID == AEEventID(kAEOpenDocuments) || event.eventID == AEEventID(kAEGetURL) {
             MainActor.assumeIsolated { AppModel.shared.wasAskedToOpenSomething = true }
@@ -399,7 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             for url in urls {
                 // Files come from Finder ("Open With", or a double-click once FineWine is the
-                // default app for them); finewine:// links come from shortcut apps.
+                // default app for them); finewine-local:// links come from shortcut apps.
                 // A .finewine file is a shared profile: it is added to the profiles.
                 if url.isFileURL, url.pathExtension.lowercased() == ProfileStore.fileExtension {
                     AppModel.shared.importProfile(from: url)
@@ -411,8 +393,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Quitting, however it was asked for (the menu bar, Command-Q, logging out): if
     // programs are running the user is asked first, and they are closed before FineWine goes.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        // The updater has asked already and closed the programs.
-        if MainActor.assumeIsolated({ AppModel.shared.quittingForUpdate }) { return .terminateNow }
         Task { @MainActor in
             let quit = await AppModel.shared.confirmQuit()
             sender.reply(toApplicationShouldTerminate: quit)

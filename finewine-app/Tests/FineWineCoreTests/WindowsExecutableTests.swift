@@ -14,7 +14,7 @@ final class WindowsExecutableTests: XCTestCase {
         XCTAssertFalse(WindowsExecutable.isSupported(URL(fileURLWithPath: "/a/readme.txt")))
         XCTAssertFalse(WindowsExecutable.isSupported(URL(fileURLWithPath: "/a/exe")))
         XCTAssertFalse(WindowsExecutable.isSupported(URL(string: "https://example.com/Setup.exe")!))
-        XCTAssertFalse(WindowsExecutable.isSupported(URL(string: "finewine://launch")!))
+        XCTAssertFalse(WindowsExecutable.isSupported(URL(string: "finewine-local://launch")!))
     }
 
     func testOwningPrefix() {

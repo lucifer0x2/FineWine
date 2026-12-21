@@ -3,7 +3,7 @@ import Foundation
 /// Where a Wine runtime is stored: on this Mac (standard Application Support), on an external
 /// or secondary drive (e.g. `<Volume>/FineWine/Runtimes/<id>`), or in an arbitrary custom folder.
 public enum RuntimePlace: Hashable, Sendable {
-    /// Standard location: `~/Library/Application Support/FineWine/Runtimes`.
+    /// Standard location: `~/Library/Application Support/FineWineLocal/Runtimes`.
     case thisMac
     /// A mounted volume by its UUID. Stored under `<volumeRoot>/FineWine/Runtimes/<id>`.
     case drive(String)

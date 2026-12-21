@@ -1,0 +1,12 @@
+(version 1)
+(allow default)
+(deny network*)
+(deny file-write*)
+(allow file-write* (subpath (param "WORK")) (literal "/dev/null") (literal "/dev/tty"))
+(deny file-read-data
+  (require-all
+    (require-any (subpath "/Users") (subpath "/Volumes") (subpath "/private/var/root"))
+    (require-not (subpath (param "REPO")))
+    (require-not (subpath (param "WORK")))))
+(allow file-read-data (literal "/Volumes") (literal "/Users"))
+(deny file-read* (subpath (string-append (param "REPO") "/.git")))

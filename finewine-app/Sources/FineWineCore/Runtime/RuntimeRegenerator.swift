@@ -1,6 +1,6 @@
 import Foundation
 
-/// Information about an Endfield_FineWine repository checkout.
+/// Information about an local fork repository checkout.
 public struct RuntimeRepoInfo: Equatable, Sendable {
     public var root: URL
     public var buildScript: URL
@@ -35,7 +35,7 @@ public enum RuntimeRegenerationMode: String, CaseIterable, Identifiable, Sendabl
     public var description: String { tr("runtime_regen.mode.\(rawValue)_desc") }
 }
 
-/// Discovers the Endfield_FineWine repository, runs runtime build/package scripts, streams output,
+/// Discovers the local fork repository, runs runtime build/package scripts, streams output,
 /// and installs the runtime to the chosen destination (Mac or external disk).
 public actor RuntimeRegenerator {
     private var currentProcess: Process?
@@ -46,8 +46,7 @@ public actor RuntimeRegenerator {
     /// Environment variable to explicitly specify the repository path.
     public static let repoOverrideVariable = "FINEWINE_REPO"
 
-    /// Attempts to locate the Endfield_FineWine repository by checking environment,
-    /// bundle path ancestors, current working directory ancestors, and standard developer paths.
+    /// Search an explicit location or ancestors of the app and working directory.
     public static func locateRepository(startingAt: URL? = nil,
                                         environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
         let fm = FileManager.default
@@ -74,22 +73,10 @@ public actor RuntimeRegenerator {
             }
         }
 
-        // 3. Common developer locations
-        let home = fm.homeDirectoryForCurrentUser
-        let candidates = [
-            home.appendingPathComponent("Documents/Developer/Endfield_FineWine", isDirectory: true),
-            home.appendingPathComponent("Developer/Endfield_FineWine", isDirectory: true),
-            home.appendingPathComponent("src/Endfield_FineWine", isDirectory: true),
-            home.appendingPathComponent("Projects/Endfield_FineWine", isDirectory: true)
-        ]
-        for candidate in candidates where isRepository(at: candidate) {
-            return candidate
-        }
-
         return nil
     }
 
-    /// Checks if a folder looks like the Endfield_FineWine repository.
+    /// Checks if a folder looks like the local fork repository.
     public static func isRepository(at url: URL) -> Bool {
         let fm = FileManager.default
         let script = url.appendingPathComponent("scripts/build-finewine-runtime.sh")

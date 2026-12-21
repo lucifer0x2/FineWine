@@ -1,17 +1,10 @@
-# finewine-sources.lock — exactly what FineWine's runtime and app are built from.
+# Top-level source pins for the standalone runtime. See scripts/identityv/README.md
+# for the dedicated Identity V dependency set and the offline build boundary.
+# The legacy full build may fetch additional transitive dependencies via Meson.
+# Submodule commits come from each pinned parent tree.
 #
-# Every source the FineWine build downloads is named here by an exact commit (a tag can be
-# moved; a commit cannot), and the prebuilt downloads by their checksums. The build scripts
-# read this file (scripts/lib/sources-lock.sh) and stop if what they fetched is not what is
-# named here. To move to a newer version of something, change its line here, build, run
-# scripts/test-finewine-runtime.sh, and commit the change with the patches it needed.
-#
-# Sources reached through these are pinned by them in turn: FEX's and DXMT's submodules by
-# their commits, and MoltenVK's SPIRV-Cross, Vulkan-Headers and other dependencies by the
-# ExternalRevisions files in its commit.
-#
-# For a one-off build of something else, set the variable in the environment (WINE_TAG=…
-# WINE_COMMIT=…) or set FINEWINE_UNLOCKED=1, which turns the checks into warnings.
+# Changes require editing this file and reviewing the recorded checksums.
+# The Identity V profile uses only its selected inputs. No environment overrides.
 #
 # Format: KEY=value, one per line; # starts a comment.
 
@@ -91,17 +84,36 @@ LIBVORBIS_SHA256=b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954
 LIBTHEORA_VERSION=1.2.0
 LIBTHEORA_SHA256=ebdf77a8f5c0a8f7a9e42323844fa09502b34eb1d1fece7b5f54da41fe2122ec
 
-# Build tools from Homebrew. Homebrew offers only its newest version of each, so these cannot
-# be pinned the way the sources are; the build checks the major version instead and stops on
-# a different one. llvm and lld compile Wine's Windows side, so a new major version of them
-# changes the code that is built and needs a test run before it is accepted here.
-BREW_LLVM_MAJOR=23
-BREW_LLD_MAJOR=23
-BREW_BISON_MAJOR=3
+# Exact Homebrew keg versions (including formula revisions).
+BREW_LLVM_VERSION=23.1.7_1
+BREW_LLD_VERSION=23.1.7
+BREW_BISON_VERSION=3.8.2
 # osslsigncode signs DXMT's nvngx.dll with a throwaway key at build time (scripts/build-dxmt.sh
 # install; Wine runtime patch 0099 explains why). It is a build tool only, GPL-3.0-or-later, and
 # nothing of it is shipped. Built and tested with 2.16 on 2026-11-30.
-BREW_OSSLSIGNCODE_MAJOR=2
+BREW_OSSLSIGNCODE_VERSION=2.16
+
+# Identity V uses independent source archives without CrossOver media dependencies.
+# Archive checksums from Homebrew's arm64_tahoe metadata, 2026-12-18.
+IDV_HOST_SHA256=c63ba3a624ea973898278b06bc5a1c9a1d812a67c4569dadfc5ddc8e714fa374
+IDV_XCODE_VERSION=26.6
+IDV_XCODE_BUILD=17F113
+IDV_METAL_ASSET=17.6.109.0
+IDV_METAL_VERSION=32023.883
+IDV_SDK_VERSION=26.5
+IDV_SDK_BUILD=25F70
+IDV_PIP_VERSION=26.3
+IDV_PIP_SHA256=b8ea64975d7933650ebd6d077296b06389625ff3b3dcfdc069b0e7d01048d8c4
+IDV_TASN1_VERSION=4.21.0
+IDV_TASN1_SHA256=1d8a444a223cc5464240777346e125de51d8e6abf0b8bac742ac84609167dc87
+IDV_GNUTLS_VERSION=3.8.14
+IDV_GNUTLS_SHA256=7e2d258071f5db9620aa7ff34259331d004f7beafa3eb18560cfaf60acfbf02a
+IDV_NETTLE_VERSION=4.0
+IDV_NETTLE_SHA256=3addbc00da01846b232fb3bc453538ea5468da43033f21bb345cb1e9073f5094
+IDV_GMP_VERSION=6.3.0
+IDV_GMP_SHA256=a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898
+IDV_FREETYPE_VERSION=2.15.0
+IDV_FREETYPE_SHA256=93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5
 
 # The Steam bridge (scripts/build-steam-bridge.sh): Valve's lsteamclient, from
 # github.com/ValveSoftware/Proton at this commit, with the files in
@@ -139,7 +151,7 @@ MESA_COMMIT=8212596db45d97ba2c330788d89d606408fe3e96
 
 # What Mesa's build needs for KosmicKrisp (scripts/build-kosmickrisp.sh deps), built as static
 # libraries for macOS 26.0. Mesa compiles the driver's built-in shader code with a tool of its
-# own, which uses Homebrew's LLVM (BREW_LLVM_MAJOR) and the SPIRV-LLVM-Translator: the
+# own, which uses Homebrew's LLVM (BREW_LLVM_VERSION) and the SPIRV-LLVM-Translator: the
 # translator release for that LLVM, from github.com/KhronosGroup/SPIRV-LLVM-Translator. Neither
 # ends up in the driver. SPIRV-Tools does (the driver calls it): the release of Vulkan SDK
 # 1.4.363.0, from github.com/KhronosGroup/SPIRV-Tools. Both are built with one SPIRV-Headers,
@@ -156,6 +168,7 @@ MESA_SPIRV_LLVM_TRANSLATOR_COMMIT=0a86eddc08bf94fd7336ec4cb486aa29d27ca54b
 # The Python packages Mesa's build scripts use, installed with pip into a Python environment
 # of the build's own (build/kosmickrisp-deps/venv).
 MESA_PYTHON_PACKAGES=Mako==1.4.3 MarkupSafe==3.0.4 PyYAML==6.0.4 packaging==26.4
+MESA_WHEELS_SHA256=924e5a13ee68c00769c8023c6f2042c3cb4267d5863fa22080122fde5825bd97
 
 # vkd3d-proton, Direct3D 12 on Vulkan: a second Direct3D 12 backend beside Wine's vkd3d, used
 # with KosmicKrisp (scripts/build-vkd3d-proton.sh), from

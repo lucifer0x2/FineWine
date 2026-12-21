@@ -74,7 +74,11 @@ cmd_toolchain(){
   if [ ! -x "$MINGW/bin/arm64ec-w64-mingw32-clang" ]; then
     mkdir -p "$BUILD_DIR"
     local tmp; tmp="$(mktemp -d)"
-    curl -fsSL -o "$tmp/$MINGW_ARCHIVE" "$MINGW_URL" || die "download failed: $MINGW_URL"
+    if [ "${IDV_PROFILE:-}" = minimal ]; then
+      cp "$BUILD_DIR/archives/$MINGW_ARCHIVE" "$tmp/$MINGW_ARCHIVE"
+    else
+      curl -fsSL -o "$tmp/$MINGW_ARCHIVE" "$MINGW_URL" || die "download failed: $MINGW_URL"
+    fi
     local got; got="$(shasum -a 256 "$tmp/$MINGW_ARCHIVE" | cut -d' ' -f1)"
     [ "$got" = "$MINGW_SHA256" ] || { rm -rf "$tmp"; die "checksum mismatch for $MINGW_ARCHIVE (got $got)"; }
     tar -xJf "$tmp/$MINGW_ARCHIVE" -C "$tmp"

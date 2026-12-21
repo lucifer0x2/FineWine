@@ -83,6 +83,12 @@ if [ -d "$PREFIX/lib/pkgconfig" ]; then
   printf '%s' "$PREFIX" > "$PREFIX/.prefix"
 fi
 
+IDV_NETTLE_DIR_VERSION="$NETTLE_VERSION"
+if [ "${IDV_PROFILE:-}" = minimal ]; then
+  # A private empty tree with no CrossOver, GLib or media subprojects.
+  . "$REPO/scripts/identityv/libraries.sh"
+  prepare_libraries
+else
 if [ ! -f "$ARCHIVE" ]; then
   log "Downloading CrossOver's source archive $CROSSOVER_SOURCES_VERSION"
   curl -fsSL -o "$ARCHIVE.part" "$URL" || die "download failed: $URL"
@@ -106,6 +112,7 @@ if [ ! -d "$SRC/sources/gnutls" ] || [ ! -d "$SRC/sources/freetype" ] || [ ! -d 
   tar xzf "$ARCHIVE" -C "$SRC" sources/gnutls/gmp sources/gnutls/gnutls sources/freetype
   tar xzf "$NETTLE_ARCHIVE" -C "$SRC"
 fi
+fi
 
 # On a failure the end of the log is shown too: on CI the log file is gone with the runner.
 run(){ local what="$1"; shift; echo "  $what"; "$@" >>"$LOG" 2>&1 || { tail -n 60 "$LOG" >&2; die "$what failed, see $LOG"; }; }
@@ -122,7 +129,7 @@ build_autotools(){   # <name> <source folder> <configure arguments...>
 
 build_autotools gmp "$SRC/sources/gnutls/gmp" --host=aarch64-apple-darwin --build=aarch64-apple-darwin
 
-build_autotools nettle "$SRC/nettle-$NETTLE_VERSION" --disable-documentation --disable-openssl \
+build_autotools nettle "$SRC/nettle-${IDV_NETTLE_DIR_VERSION:-$NETTLE_VERSION}" --disable-documentation --disable-openssl \
   --with-include-path="$PREFIX/include" --with-lib-path="$PREFIX/lib"
 
 # --disable-gost: GnuTLS 3.8.3 carries its own copy of Nettle's GOST code, which clashes with
@@ -133,10 +140,15 @@ build_autotools nettle "$SRC/nettle-$NETTLE_VERSION" --disable-documentation --d
 export NETTLE_CFLAGS="-DFINEWINE_DEPS" NETTLE_LIBS="-lnettle"
 export HOGWEED_CFLAGS="-DFINEWINE_DEPS" HOGWEED_LIBS="-lhogweed"
 export GMP_CFLAGS="-DFINEWINE_DEPS" GMP_LIBS="-lgmp"
+asn1=(--with-included-libtasn1 --disable-doc)
+if [ "${IDV_PROFILE:-}" = minimal ]; then
+  build_autotools libtasn1 "$SRC/libtasn1" --disable-doc
+  asn1=(--disable-doc)
+fi
 build_autotools gnutls "$SRC/sources/gnutls/gnutls" \
-  --with-included-libtasn1 --with-included-unistring --without-p11-kit --without-idn --disable-gost \
+  "${asn1[@]}" --with-included-unistring --without-p11-kit --without-idn --disable-gost \
   --without-brotli --without-zstd --without-tpm --without-tpm2 --without-zlib \
-  --disable-doc --disable-manpages --disable-tools --disable-tests --disable-cxx --disable-nls \
+  --disable-manpages --disable-tools --disable-tests --disable-cxx --disable-nls \
   --disable-guile --disable-full-test-suite --disable-libdane --disable-openssl-compatibility
 
 if [ ! -f "$PREFIX/.built-freetype" ]; then
@@ -178,6 +190,7 @@ if [ ! -f "$PREFIX/.built-sdl2" ]; then
   touch "$PREFIX/.built-sdl2"
 fi
 
+if [ "${IDV_PROFILE:-}" != minimal ]; then
 # GLib and GStreamer, for video and audio in games (Wine's winegstreamer), from CrossOver's
 # source archive. What a Mac can decode is decoded by macOS itself through the applemedia
 # plugin (VideoToolbox, AudioToolbox): H.264, HEVC, AAC, MP3 and the like. FFmpeg (below)
@@ -399,6 +412,8 @@ fi
 
 # The licences of everything the runtime carries from here, and where each source came from,
 # in share/licenses (the runtime's packaging copies the folder to share/finewine/licenses).
+fi
+
 # The LGPL (GLib, GStreamer, FFmpeg, GnuTLS, Nettle, GMP, proxy-libintl, gvdb) asks for its text
 # and the way to the source to go with the libraries; PCRE2's, libffi's, FreeType's and SDL2's
 # licences ask for their notice to go with the binaries. Copied on every run from the unpacked
@@ -415,9 +430,14 @@ licence(){   # <component> <licence file...>: copies each file that exists into 
   [ -n "$(ls -A "$LICENSES/$name")" ] || echo "note: no licence text found for $name (its source folder is gone; rebuild it to bring it back)"
 }
 licence GMP "$SRC/sources/gnutls/gmp/COPYING.LESSERv3" "$SRC/sources/gnutls/gmp/COPYINGv2" "$SRC/sources/gnutls/gmp/COPYINGv3"
-licence Nettle "$SRC/nettle-$NETTLE_VERSION/COPYING.LESSERv3" "$SRC/nettle-$NETTLE_VERSION/COPYINGv2" "$SRC/nettle-$NETTLE_VERSION/COPYINGv3"
-licence GnuTLS "$SRC/sources/gnutls/gnutls/LICENSE" "$SRC/sources/gnutls/gnutls/doc/COPYING.LESSER"
+licence Nettle "$SRC/nettle-${IDV_NETTLE_DIR_VERSION:-$NETTLE_VERSION}/COPYING.LESSERv3" "$SRC/nettle-${IDV_NETTLE_DIR_VERSION:-$NETTLE_VERSION}/COPYINGv2" "$SRC/nettle-${IDV_NETTLE_DIR_VERSION:-$NETTLE_VERSION}/COPYINGv3"
+licence GnuTLS "$SRC/sources/gnutls/gnutls/LICENSE" "$SRC/sources/gnutls/gnutls/doc/COPYING.LESSER" "$SRC/sources/gnutls/gnutls/COPYING.LESSERv2" "$SRC/sources/gnutls/gnutls/COPYING"
 licence FreeType "$SRC/sources/freetype/LICENSE.TXT" "$SRC/sources/freetype/docs/FTL.TXT" "$SRC/sources/freetype/docs/GPLv2.TXT"
+if [ "${IDV_PROFILE:-}" = minimal ]; then
+  licence SDL2 "$SRC/SDL2-$SDL2_VERSION/LICENSE.txt"
+  licence libtasn1 "$SRC/libtasn1/COPYING.LESSERv2" "$SRC/libtasn1/COPYING"
+  cp "$BUILD_DIR/archives/SOURCES.txt" "$LICENSES/SOURCES.txt"
+else
 licence GLib "$SRC/sources/glib/COPYING" "$SRC/sources/glib/LICENSES/LGPL-2.1-or-later.txt"
 licence PCRE2 "$GLIB_SUB/pcre2-10.42/LICENCE"
 licence libffi "$GLIB_SUB/libffi/LICENSE"
@@ -476,6 +496,7 @@ done
   echo "  gvdb            https://gitlab.gnome.org/GNOME/gvdb.git, commit 0854af0fdb6d527a8d1999835ac2c5059976c210"
   echo "  libffi          https://gitlab.freedesktop.org/gstreamer/meson-ports/libffi.git, branch meson"
 } > "$LICENSES/SOURCES.txt"
+fi
 
 # Install names: the library's usual name (libfreetype.6.dylib, libgnutls.30.dylib) in this
 # folder, as an absolute path, and references between them likewise. Wine's build runs tools

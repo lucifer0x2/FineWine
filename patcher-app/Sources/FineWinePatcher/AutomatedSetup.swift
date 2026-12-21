@@ -202,13 +202,9 @@ final class SetupEngine: ObservableObject {
     @Published private(set) var installerExit: Int32?
     /// Logs written by this run, so the user can inspect a failure or attach it to a report.
     @Published private(set) var logFiles: [URL] = []
-    /// The redacted, unsent report for this setup run. The wizard presents it when it appears;
-    /// nothing is sent unless the user chooses Send Statistics there.
-    @Published var telemetryPrompt: UsageTelemetry.Prompt?
 
     private var installerProcess: Process?
-    /// Identifies the current run so a delayed prompt from a previous run cannot appear over a
-    /// new one (the prompt is created a few seconds after the installer starts).
+    /// Ignore a failure from an earlier run after reset.
     private var runID = UUID()
 
     private static let labels = [
@@ -223,7 +219,6 @@ final class SetupEngine: ObservableObject {
         msyncFallback = false
         installerExit = nil
         logFiles = []
-        telemetryPrompt = nil
         runID = UUID()
     }
 
@@ -264,11 +259,9 @@ final class SetupEngine: ObservableObject {
         let runID = UUID()
         self.runID = runID
         steps = Self.labels.enumerated().map { PatcherEngine.Step(id: $0.offset, label: $0.element) }
-        let startedAt = Date()
 
         Task.detached(priority: .userInitiated) {
             var current = 0
-            var msyncFallbackUsed = false
             func begin(_ index: Int) async {
                 current = index
                 await MainActor.run { self.steps[index].status = .running }
@@ -311,7 +304,6 @@ final class SetupEngine: ObservableObject {
                     // scripts/create-bottle.sh documents. Remove the partial bottle and retry
                     // once with MSync off; only a real MSync interaction can be recovered here.
                     guard settings.msync else { throw firstError }
-                    msyncFallbackUsed = true
                     await MainActor.run { self.msyncFallback = true }
                     Self.append(log: bottleLog, text: """
                         \nfirst cxbottle attempt failed: \(firstError.localizedDescription)
@@ -370,48 +362,13 @@ final class SetupEngine: ObservableObject {
                     self.steps[1].status = .done
                     self.isRunning = false
                 }
-
-                // Give an installer that dies immediately a moment to do so: a crash before the
-                // window appears is reported as a failed setup (with its status and log), not as
-                // a success. A longer-running installer is reported as "started".
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                let snapshot = await MainActor.run {
-                    (logs: self.logFiles, exit: self.installerExit, current: self.runID == runID)
-                }
-                guard snapshot.current else { return }
-                let failed = snapshot.exit.map { $0 != 0 } ?? false
-                let prompt = UsageTelemetry.makeSetupPrompt(
-                    succeeded: !failed,
-                    failedStep: failed ? 1 : nil,
-                    durationSeconds: Int(Date().timeIntervalSince(startedAt)),
-                    settings: settings,
-                    msyncFallback: msyncFallbackUsed,
-                    installerStarted: true,
-                    installerExit: snapshot.exit,
-                    bottleName: bottle,
-                    logs: snapshot.logs.map { ($0.lastPathComponent, $0) }
-                )
-                await MainActor.run { self.telemetryPrompt = prompt }
             } catch {
                 let failed = current
-                let logs = await MainActor.run { self.logFiles }
-                let prompt = UsageTelemetry.makeSetupPrompt(
-                    succeeded: false,
-                    failedStep: failed,
-                    durationSeconds: Int(Date().timeIntervalSince(startedAt)),
-                    settings: settings,
-                    msyncFallback: msyncFallbackUsed,
-                    installerStarted: false,
-                    installerExit: nil,
-                    bottleName: bottle,
-                    logs: logs.map { ($0.lastPathComponent, $0) }
-                )
                 await MainActor.run {
                     guard self.runID == runID else { return }
                     if failed < self.steps.count { self.steps[failed].status = .failed }
                     self.errorMessage = error.localizedDescription
                     self.isRunning = false
-                    self.telemetryPrompt = prompt
                 }
             }
         }
@@ -459,7 +416,7 @@ final class SetupEngine: ObservableObject {
             "--bottle", bottle,
             "--create",
             "--template", template,
-            "--description", "Arknights: Endfield (Endfield_FineWine)",
+            "--description", "Arknights: Endfield (Local Patcher)",
         ]
         if let wineArch {
             args += ["--winearch", wineArch]

@@ -5,7 +5,7 @@
 # Usage:  finewine-app/scripts/build-app.sh
 # Env:
 #   VERSION       CFBundleShortVersionString (default 0.1.0)
-#   FINEWINE_CHANNEL     which kind of build this is, for the app's update check: release,
+#   FINEWINE_CHANNEL     which kind of build this is, for About: release,
 #                        beta or nightly (default dev: a build made on your own Mac)
 #   FINEWINE_COMMIT      the commit it is built from (default: this checkout's HEAD)
 #   FINEWINE_BUILD_DATE  when it was built, ISO 8601 in UTC (default: now)
@@ -25,10 +25,9 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"          # finewine-app/
 APP_NAME="FineWine"
 EXE="FineWine"
-BUNDLE_ID="io.github.stoicswe.FineWine"
+BUNDLE_ID="io.github.lucifer0x2.FineWine"
 VERSION="${VERSION:-0.1.0}"
-# What the app's update check compares releases with (UpdateChecker in FineWineCore): a
-# release is newer when it was published after this build was made and is not this commit.
+# Record build provenance for the About panel.
 FINEWINE_CHANNEL="${FINEWINE_CHANNEL:-dev}"
 FINEWINE_COMMIT="${FINEWINE_COMMIT:-$(git -C "$HERE" rev-parse HEAD 2>/dev/null || true)}"
 FINEWINE_BUILD_DATE="${FINEWINE_BUILD_DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
@@ -105,7 +104,7 @@ for lproj in "$HERE/Sources/FineWineCore/Resources/"*.lproj; do
 done
 
 # LSUIElement starts FineWine in the menu bar, without a Dock icon until a window opens.
-# CFBundleURLTypes registers finewine://, which shortcut apps use.
+# CFBundleURLTypes registers finewine-local://, which shortcut apps use.
 # CFBundleDocumentTypes lists FineWine under "Open With" for .exe and .msi files; the rank is
 # Alternate so it never becomes their default app unless the user turns that on in Settings.
 # .msi has no system-declared type, so one is declared here (and named in WindowsExecutable.swift).
@@ -162,7 +161,7 @@ $ICON_PLIST
 			<string>$BUNDLE_ID.launch</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>finewine</string>
+				<string>finewine-local</string>
 			</array>
 		</dict>
 	</array>
@@ -178,7 +177,7 @@ $ICON_PLIST
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>com.microsoft.windows-executable</string>
-				<string>io.github.stoicswe.finewine.msi-installer</string>
+				<string>io.github.lucifer0x2.finewine.msi-installer</string>
 			</array>
 		</dict>
 		<dict>
@@ -190,7 +189,7 @@ $ICON_PLIST
 			<string>Owner</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>io.github.stoicswe.finewine.profile</string>
+				<string>io.github.lucifer0x2.finewine.profile</string>
 			</array>
 		</dict>
 	</array>
@@ -198,7 +197,7 @@ $ICON_PLIST
 	<array>
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>io.github.stoicswe.finewine.profile</string>
+			<string>io.github.lucifer0x2.finewine.profile</string>
 			<key>UTTypeDescription</key>
 			<string>FineWine Profile</string>
 			<key>UTTypeConformsTo</key>
@@ -218,7 +217,7 @@ $ICON_PLIST
 	<array>
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>io.github.stoicswe.finewine.msi-installer</string>
+			<string>io.github.lucifer0x2.finewine.msi-installer</string>
 			<key>UTTypeDescription</key>
 			<string>Windows Installer Package</string>
 			<key>UTTypeConformsTo</key>
