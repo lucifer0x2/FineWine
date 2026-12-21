@@ -19,6 +19,7 @@ do {
     guard let device = MTLCreateSystemDefaultDevice() else { throw Failure("Metal unavailable") }
     print(device.name)
     switch action {
+    case "bench-paused": try Renderer(device, mesh, .native).benchmarkPaused()
     case "pair":
         try Renderer(device, mesh, .cinematic).checkInteraction(save: true)
         let page = try Data(contentsOf: URL(fileURLWithPath: "tests/terrain/Compare.html"))
@@ -43,13 +44,14 @@ do {
                         if mode == .native { try r.benchmark(graphics: .off) }
                         try r.benchmark()
                     }
-                    else { try r.test(export: action != "test", selected: selected) }
+                    else if let selected { try r.save(selected, r.seek(selected), buffers: mode == .native) }
+                    else { try r.test(export: action == "export") }
                 }
                 if mode != .native { exported.append(mode) }
             } catch is Unavailable { print("UNAVAILABLE: \(mode.label)") }
         }
         if action == "export" { try compare(exported) }
-    default: throw Failure("Expected view, smoke, drag, cpu, test, export, frame N, pair, bench, bench-super, breeze or guest-data")
+    default: throw Failure("Expected view, smoke, drag, cpu, test, export, frame N, pair, bench, bench-super, bench-paused, breeze or guest-data")
     }
 } catch {
     fputs("Terrain: \(error)\n", stderr)

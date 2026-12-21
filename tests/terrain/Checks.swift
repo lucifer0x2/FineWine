@@ -31,7 +31,8 @@ func png(_ data: Data, _ url: URL, rgba: Bool = false) throws {
 
 extension Renderer {
     // Independently reconstruct world positions from GPU depth and reproject into the previous view.
-    func verifyPixels(_ sample: Sample, moving: Bool) throws {
+    @discardableResult
+    func verifyPixels(_ sample: Sample, moving: Bool) throws -> Data {
         let s = sample.scene
         let pixels = try read(output), z = try read(depth), flow = try read(motion)
         let inv = s.current.inverse
@@ -75,6 +76,7 @@ extension Renderer {
         if moving { try check(bent > 4, "No wind motion detected") }
         try check(error < 0.12, "Reprojection error \(error) px")
         print("GPU OK: depth \(low)...\(high), R \(dark)...\(bright), max flow \(maxFlow), wind samples \(bent), error \(error) px")
+        return pixels
     }
 
     func save(_ frame: Int, _ sample: Sample, buffers: Bool) throws {
@@ -106,48 +108,75 @@ extension Renderer {
             .write(to: file.appendingPathExtension("json"))
     }
 
-    func test(export: Bool, selected: Int?) throws {
+    // Scene derives the previous camera and wind from the index. Stateless
+    // modes need just one predecessor to reproduce the exported reset flag.
+    // Temporal only needs the history since the last camera cut.
+    func seek(_ frame: Int) throws -> Sample {
         invalidate()
-        let last = selected ?? (Scene.cut+1)
+        let historyStart = frame >= Scene.cut ? Scene.cut : 0
+        let first = temporal == nil ? max(0, frame-1) : historyStart
+        for i in first..<frame {
+            try autoreleasepool {
+                let sample = try render(i)
+                try check(sample.reset == (i == first), "Unexpected reset during seek at \(i)")
+            }
+        }
+        let sample = try render(frame)
+        try check(sample.reset == (frame == 0 || frame == Scene.cut), "History reset at \(frame)")
+        return sample
+    }
+
+    func test(export: Bool) throws {
+        invalidate()
         var cutPixels: Data?
-        for i in 0...last {
+        var references = [(Int, Data)]()
+        for i in 0...(Scene.cut+1) {
             try autoreleasepool {
                 let sample = try render(i)
                 try check(sample.reset == (i == 0 || i == Scene.cut), "History reset at \(i)")
-                if selected == nil && [15,55,Scene.cut,Scene.cut+1].contains(i) {
-                    try verifyPixels(sample, moving: i == 55 || i == Scene.cut+1)
+                if [15,55,Scene.cut,Scene.cut+1].contains(i) {
+                    let moving = i == 55 || i == Scene.cut+1
+                    let pixels = try verifyPixels(sample, moving: moving)
+                    if moving { references.append((i,pixels)) }
+                    if i == Scene.cut && temporal != nil { cutPixels = pixels }
                 }
-                if selected == nil && i == Scene.cut && mode == .temporal {
-                    cutPixels = try read(output)
-                }
-                let capture = selected.map { $0 == i } ?? (i == 15 || (48...59).contains(i) || i >= Scene.cut-1)
+                let capture = i == 15 || (48...59).contains(i) || i >= Scene.cut-1
                 if export && capture { try save(i, sample, buffers: mode == .native) }
             }
         }
-        if selected == nil {
-            invalidate()
-            let next = try render(70)
-            try check(next.reset, "Missing invalidation")
-            if let cutPixels {
-                try render(Scene.cut)
-                let replay = try read(output)
-                let mean = zip(cutPixels, replay).reduce(0) { $0 + abs(Int($1.0)-Int($1.1)) }
-                let delta = Double(mean)/Double(replay.count)
-                try check(delta < 0.1, "History leaked into cut: \(delta)")
-                print("Cut replay mean byte difference \(delta)")
-            }
-            print("Cut and invalidation OK")
-            try checkInteraction(save: false)
+        invalidate()
+        let next = try render(70)
+        try check(next.reset, "Missing invalidation")
+        if let cutPixels {
+            try render(Scene.cut)
+            let replay = try read(output)
+            let mean = zip(cutPixels, replay).reduce(0) { $0 + abs(Int($1.0)-Int($1.1)) }
+            let delta = Double(mean)/Double(replay.count)
+            try check(delta < 0.1, "History leaked into cut: \(delta)")
+            print("Cut replay mean byte difference \(delta)")
         }
+        for (frame,pixels) in references {
+            _ = try seek(frame)
+            let replay = try read(output)
+            try check(replay == pixels, "Frame \(frame) seek differed from sequential rendering")
+        }
+        print("Cut, invalidation and frame seek OK")
+        try checkInteraction(save: false)
     }
 
-    func benchmark(graphics: Graphics = .on) throws {
+    private func report(_ samples: [Sample], _ label: String, run: Int) {
         func stats(_ values: [Double]) -> String {
             let a = values.sorted()
             guard a.allSatisfy({ $0 > 0 }) else { return "n/a" }
             let mid = (a[(a.count-1)/2]+a[a.count/2])/2
             return String(format: "%.3f/%.3f", mid, a[Int(ceil(0.99*Double(a.count)))-1])
         }
+        let wall = samples.map(\.wall)
+        print("\(mode.rawValue) \(label) run \(run) n=\(wall.count) wall ms median/p99 \(stats(wall)) " +
+              "GPU \(stats(samples.map(\.gpu))) stalls \(wall.filter { $0 > 33.3 }.count)")
+    }
+
+    func benchmark(graphics: Graphics = .on) throws {
         for run in 1...3 {
             invalidate()
             for i in 0..<24 { try autoreleasepool { _ = try render(i,graphics: graphics) } }
@@ -155,9 +184,27 @@ extension Renderer {
             for i in 24..<Scene.count {
                 samples.append(try autoreleasepool { try render(i,graphics: graphics) })
             }
-            let wall = samples.map(\.wall)
-            print("\(mode.rawValue) \(graphics.label) run \(run) n=\(wall.count) wall ms median/p99 \(stats(wall)) " +
-                  "GPU \(stats(samples.map(\.gpu))) stalls \(wall.filter { $0 > 33.3 }.count)")
+            report(samples, graphics.label, run: run)
+        }
+    }
+
+    // Alternate the order within each pair to balance GPU load and clock changes.
+    func benchmarkPaused() throws {
+        for run in 1...3 {
+            invalidate()
+            var rebuilt = [Sample](), reused = [Sample]()
+            for i in 0..<Scene.count {
+                var camera = Orbit()
+                camera.yaw += Float(i)*0.012
+                for rebuild in i.isMultiple(of: 2) ? [true,false] : [false,true] {
+                    if rebuild { invalidate() }
+                    let sample = try autoreleasepool { try render(30, breeze: true, orbit: camera) }
+                    if i < 24 { continue }
+                    if rebuild { rebuilt.append(sample) } else { reused.append(sample) }
+                }
+            }
+            report(rebuilt, "ON paused rebuild", run: run)
+            report(reused, "ON paused reuse", run: run)
         }
     }
 }
@@ -179,6 +226,13 @@ extension Renderer {
         let e = try render(32,breeze: true,orbit: moved,graphics: .super)
         let f = try render(33,breeze: true,orbit: moved,graphics: .on)
         try check(d.reset && !e.reset && f.reset, "Super history reset failed")
+        // Drag at a fixed instant, then compare with a fresh shadow pass.
+        try render(33,breeze: true,orbit: camera)
+        let paused = try read(output)
+        invalidate()
+        try render(33,breeze: true,orbit: camera)
+        let fresh = try read(output)
+        try check(paused == fresh, "Paused camera drag changed shadow output")
         for (name,view) in [("view",camera),("detail",moved)] {
             let off = try render(30,breeze: true,orbit: view,graphics: .off)
             let baseline = try read(output), z = try read(depth)

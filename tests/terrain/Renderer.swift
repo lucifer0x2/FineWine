@@ -47,6 +47,7 @@ final class Renderer {
     private var priorView: Matrix?
     private var priorLighting = Graphics.on
     private var priorBreeze = false
+    private var lastShadow: (transform: Matrix, wind: V4)?
 
     init(_ device: MTLDevice, _ mesh: Mesh, _ mode: Mode) throws {
         self.device = device
@@ -148,7 +149,10 @@ final class Renderer {
         temporal?.preExposure = 1
     }
 
-    func invalidate() { last = nil }
+    func invalidate() {
+        last = nil
+        lastShadow = nil
+    }
 
     private func finish(_ cb: MTLCommandBuffer) throws {
         cb.commit()
@@ -222,7 +226,13 @@ final class Renderer {
                                     indexType: .uint32, indexBuffer: indices, indexBufferOffset: 0)
             e.endEncoding()
         }
-        drawMesh(shadow: true)
+        // With a fixed mesh, shadowVertex only reads the light transform and
+        // wind. Paused drags and preset comparisons can reuse the tracked map
+        // on this queue even when camera history has to be reset.
+        if lastShadow?.wind != scene.wind || lastShadow?.transform != scene.shadow {
+            drawMesh(shadow: true)
+            lastShadow = (scene.shadow, scene.wind)
+        }
         let samples = mode.samples
         var gain = 1 / Float(samples.count)
         for (index, offset) in samples.enumerated() {

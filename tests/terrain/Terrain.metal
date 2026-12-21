@@ -393,6 +393,10 @@ fragment float4 display(float4 pixel [[position]], texture2d<float> source [[tex
 
 float distanceFromDepth(float d) { return 8.f / (40.f - d*39.8f); }
 
+float2 spiralStep(float2 dir) {
+    return float2(-.73736888*dir.x-.67549029*dir.y,.67549029*dir.x-.73736888*dir.y);
+}
+
 // Depth-aware gathering in scene-linear light. The focus band includes the
 // front leaves and wet soil. Reject nearer occluders when filtering the ground.
 fragment float4 lens(float4 pixel [[position]], texture2d<float> source [[texture(0)]],
@@ -414,17 +418,19 @@ fragment float4 lens(float4 pixel [[position]], texture2d<float> source [[textur
     float weight = 1;
     float3 bounce = 0;
     float occlusion = 0;
-    float2 dir = float2(1,0);
     float2 inv = float2(.5625,1)/1080.f;
 #ifdef GRAPHICS_SUPER
     constexpr int taps = 80;
 #else
     constexpr int taps = 48;
 #endif
-    for (int k=0; k<taps; ++k) {
-        dir = float2(-.73736888*dir.x-.67549029*dir.y,.67549029*dir.x-.73736888*dir.y);
-        float r = sqrt((k+.5)/float(taps));
-        if (settings.x > .5 && k<24) {
+    // Contact shading and blur use the same spiral but have independent
+    // footprints. Skip the entire gather when its contribution is zero.
+    float close = 1-smoothstep(focus+.71,focus+2.61,z);
+    if (settings.x > .5 && close > 0) {
+        float2 dir = float2(1,0);
+        for (int k=0; k<24; ++k) {
+            dir = spiralStep(dir);
             float2 tap = uv+dir*inv*(2+k*.95);
             float sampleZ = distanceFromDepth(depths.sample(nearest, tap));
             float dz = z-sampleZ;
@@ -432,7 +438,12 @@ fragment float4 lens(float4 pixel [[position]], texture2d<float> source [[textur
             occlusion += contact;
             bounce += min(source.sample(nearest,tap).rgb,1.5f)*contact;
         }
-        if (coc > .28) {
+    }
+    if (coc > .28) {
+        float2 dir = float2(1,0);
+        for (int k=0; k<taps; ++k) {
+            dir = spiralStep(dir);
+            float r = sqrt((k+.5)/float(taps));
             float2 st = uv + dir*inv*coc*r;
             float sampleZ = distanceFromDepth(depths.sample(nearest,st));
             float w = smoothstep(-.20,.0,sampleZ-z+z*(z>5 ? .23 : .053));
@@ -442,7 +453,6 @@ fragment float4 lens(float4 pixel [[position]], texture2d<float> source [[textur
     }
     float3 rgb = sum/weight;
     if (settings.x > .5) {
-        float close = 1-smoothstep(focus+.71,focus+2.61,z);
         rgb *= max(.28, 1-.053*occlusion*close);
         rgb += bounce*close*.042*sqrt(max(rgb,0.f));
         // Trace a short screen-space reflection on wet soil only. Reconstruct a
