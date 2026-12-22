@@ -56,7 +56,7 @@ if [[ "${2:-}" = --ssao || "${2:-}" = --graphics ]]; then
 fi
 if [[ "${2:-}" = --graphics ]]; then
   target="$work/src/src/dxmt"
-  cp "$render"/Live.{metal,hpp} "$render"/{Effects,EffectControl,Package,PackageIndex}.hpp "$render"/{Anime,Occlusion}.metal "$target/"
+  cp "$render"/Live.{metal,hpp} "$render"/{Effects,EffectControl,EffectTime,MatchLog,Package,PackageIndex}.hpp "$render"/{Anime,Occlusion}.metal "$target/"
   python3 -I -B "$render"/prepare.py "$REPO/build/identityv-graphics" "$target"
   python3 -I -B "$render"/embed.py "$target"
   git -C "$work/src" apply "$render/live.patch"

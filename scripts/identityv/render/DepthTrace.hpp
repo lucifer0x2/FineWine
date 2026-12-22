@@ -7,6 +7,10 @@
 #if __has_include("SsaoMatch.hpp")
 #include "Comparison.hpp"
 #endif
+#if __has_include("MatchLog.hpp")
+#include "MatchLog.hpp"
+#include <chrono>
+#endif
 
 namespace dxmt {
 
@@ -136,11 +140,17 @@ public:
   uint32_t applied = 0;
   void reset() {
     applied = 0;
+#if __has_include("SsaoMatch.hpp") && __has_include("MatchLog.hpp")
+    missed = 0;
+#endif
     used = binds = draws = clears = lists = dropped = 0;
     previousBuffer = 0;
   }
 
   void present(uint64_t buffer, unsigned w, unsigned h, unsigned ow, unsigned oh, bool scale) {
+#if __has_include("SsaoMatch.hpp") && __has_include("MatchLog.hpp")
+    countFrame();
+#endif
     ++frame;
     bool change = previousBuffer != buffer || previousScale != scale ||
                   previousWidth != ow || previousHeight != oh;

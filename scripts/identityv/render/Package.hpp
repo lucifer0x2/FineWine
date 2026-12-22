@@ -3,6 +3,8 @@
 // last step. package.py stages the files and a flat index, which PackageIndex.hpp reads. Anything
 // unexpected leaves the package out.
 #pragma once
+#include "EffectTime.hpp"
+#include "MatchLog.hpp"
 #include "Metal.hpp"
 #include "PackageIndex.hpp"
 #include "log/log.hpp"
@@ -44,7 +46,7 @@ class ExternalPackage {
   std::vector<Command> commands;
   std::vector<wmtcmd_compute_settexture *> depths, pictures;
   Frame frame{};
-  Clock::time_point last{};
+  EffectTime time;
   bool announced = false;
 
   template<class T> T &add(WMTComputeCommandType type) {
@@ -136,7 +138,7 @@ class ExternalPackage {
     auto grid = index.layout(w, h);
     if (!grid.columns) return false;
     frame = {{int32_t(w), int32_t(h)}, {int32_t(grid.columns), int32_t(grid.rows)}, {grid.left, grid.top}, grid.cell, 1, {index.header.fade[0], index.header.fade[1]}, 0, 0, 0, 0, 0, 0};
-    last = {};
+    time = {};
     dirty = true;
     for (size_t i = 0; i < index.buffers.size(); ++i)
       if (!(buffers[i] = buffer(device, index.buffers[i].length(grid.columns, grid.rows)))) return give("no memory for its buffers");
@@ -206,6 +208,7 @@ public:
     auto reason = read(device);
     if (!reason.empty()) Logger::warn(str::format("IDV ", name, " package refused, the picture stays as without it: ", reason));
     stage = reason.empty() ? Ready : Refused;
+    if (reason.empty()) MatchLog::active = true;
   }
 
   struct Settings {
@@ -226,15 +229,12 @@ public:
     }
     if (!std::exchange(announced, true)) Logger::info(str::format("IDV ", name, " package ", index.header.version, " active at ", w, "x", h));
 
-    // What is kept inside follows the time, not the number of frames. A pause starts anew.
-    auto now = Clock::now();
-    float seconds = std::chrono::duration<float>(now - last).count();
-    bool fresh = last == Clock::time_point{} || seconds > .5f;
-    last = now;
-    frame.blend = fresh ? 1.f : 1.f - std::exp(-2.f*seconds);
-    frame.hold = fresh ? 0.f : std::exp2(-index.header.halvings*seconds);
-    frame.light = settings.strength*(settings.light < 0 ? index.header.light : settings.light);
-    frame.color = settings.strength*(settings.color < 0 ? index.header.color : settings.color);
+    // What is kept inside follows the time, not the number of frames.
+    auto step = time.step(std::chrono::duration<double>(Clock::now().time_since_epoch()).count(), index.header.halvings);
+    frame.blend = step.blend;
+    frame.hold = step.hold;
+    frame.light = step.share*settings.strength*(settings.light < 0 ? index.header.light : settings.light);
+    frame.color = step.share*settings.strength*(settings.color < 0 ? index.header.color : settings.color);
     frame.linear = kind > 1;
     frame.left = settings.split ? w/2 : 0;
 
