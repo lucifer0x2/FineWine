@@ -1,45 +1,91 @@
-# Task 002 · Faster NNAO
+# Task 002 · Put the faster NNAO into DXMT
 
-State at 2026-12-22, branch `research/faster-nnao`. Read [AGENTS.md](../AGENTS.md) and [the benchmark README](../tests/idvbench/README.md) first. Reply in Vietnamese, write files in English.
+State on 2026-12-22, branch `research/faster-nnao`. To be continued on the MacBook Pro. Read [AGENTS.md](../AGENTS.md) first. Reply in Vietnamese, write files in English.
 
-The other half of this task moved to a separate project.
+**Goal.** NNAO costs 1.52 ms a frame on the M5 and 1.34 ms on the M3 Pro. A version that takes 0.93 ms on either and looks the same exists and is measured, but only in an offline test. Put it into the game's renderer.
 
-## Machines
+**Where it stands.** Steps 1 and 2 need nothing but this repository and `build/identityv-graphics/`, which the Pro already has. Step 3 needs the user's approval. Step 4 needs the other Mac.
 
-| Mac | Use |
-|---|---|
-| M5, macOS 27.3, a MacBook Air | Editing, short benchmarks |
-| M3 Pro, macOS 26.7.3, a MacBook Pro | The only place that can build DXMT. SSH address is in the project memory. |
+| | MacBook Pro, M3 Pro | MacBook Air, M5 |
+|---|---|---|
+| Can do | Steps 1 to 3. The only Mac that can build DXMT | Step 4. The only Mac with Zig, which the benchmark needs |
+| Connection | Cannot reach the Air | Can reach the Pro by SSH |
 
-The link to the Pro is a VPN with about 100 ms latency. A `wineserver` of the installed IdentityV app runs there. Leave it, the app and all runtimes alone.
+## Step 1 · Check the starting point
 
-The runner's `--monitor 1` selects the user's virtual display. Its size, position and refresh rate changed once during the day, so read the `Display` line of each run.
+```sh
+git fetch origin && git switch research/faster-nnao
+tests/nnao/run.sh
+```
 
-## Faster NNAO
+Four lines must match the table in [tests/nnao/README.md](../tests/nnao/README.md). This was tried on the Pro from a clean copy of the branch and matched to three digits. If they do not, stop and find out why. If it reports a missing file, `build/identityv-graphics/` lacks `nnao_extras.zip`. Ask before downloading anything.
 
-Measured in an offline Metal lab on the M5, four benchmark frames, median GPU time. Error is the mean difference from the average of all 16 sampling phases, on a 0–255 scale, frame 240.
+## Step 2 · Port it
 
-| Variant | ms | Error |
-|---|---:|---:|
-| Shipped | 1.52 | 0.41 |
-| **I: chosen** | **0.92** | **0.48** |
-| Network at half resolution, plane filter (E) | 0.66 | 0.70 |
+The new passes are in [tests/nnao/FastOcclusion.metal](../tests/nnao/FastOcclusion.metal). All under `scripts/identityv/render/`:
 
-The cost is scattered texture reads, not arithmetic: 16-bit math alone saved 6%. Variant I runs the network at full resolution, rebuilds the surface from depth, reads its 16 neighbours from a half-size geometry texture, packs normal, distance and occlusion in one RGBA16F target and filters with a 5×5 plane-aware kernel. It also removes most of the horizontal bands on the ground. Computing the foreground reference once in the vertex stage is exact and saves 0.04 ms.
+1. **`embed.py`**: for `ao`, also write the weights as `constant half4 idv_ao_half[1314]`. `tests/nnao/weights.py` shows the format.
+2. **`Live.metal`**: replace `idv_geometry`, `idv_occlusion` and `idv_nnao` with the four new passes and their helpers. Keep `idvPosition`, `idvDerivative` and `idvCamera`. **Name the last pass `idv_nnao`**, not `idv_fast_nnao`: `SsaoMatch.hpp` line 28 builds the blending pipeline by that name and `build.sh` looks for it in the DLL.
+3. **`tests/nnao/`**: the comparison takes the old passes from `Live.metal`. Move them to `tests/nnao/Shipped.metal` under new names in the same change, or the test loses its baseline.
+4. **`Live.hpp`**, `LiveGraphics::shade`:
 
-Source: passes `vs_ref`, `a_geometry` (half size), `g_occlusion`, `i_shade` in `build/idvbench/lab/{new,new2,new3}.metal`, driver `lab4.swift`. That folder is ignored by git and exists on the M5 only.
+| Pass | Target | Fragment textures |
+|---|---|---|
+| `idv_fast_reference` | 1×1, R32Float | 0 depth |
+| `idv_fast_geometry` | (w+1)/2 × (h+1)/2, RGBA16Float | 0 depth, 1 reference |
+| `idv_fast_occlusion` | w × h, RGBA16Float | 0 depth, 1 reference, 2 geometry |
+| `idv_nnao` | the color target, as today | 0 the packed texture |
 
-Next:
+   - `w` and `h` are `data.settings[2]` and `[3]`. The last two passes need `settings` as fragment bytes at index 0. Today only the last one gets them.
+   - Every pass that reads depth waits for the fences, as `idv_geometry` does today. That is now the first three. The last pass still waits before it touches the color, and it alone updates the fences.
+   - Keep the split view, the strength, the fallback when a pipeline or texture is missing, and the classic SSAO path.
 
-1. Port it to `scripts/identityv/render/{Live.metal,Live.hpp,Occlusion.metal}`. Keep the split view, strength, classic SSAO flag and fence handling. The weights need a `half4` copy from `embed.py`.
-2. Build with `scripts/identityv/render/build.sh BASE --graphics` on the Pro, where `build/idv.DfKBtpQB` is the completed base. Building there was offered, **not yet approved**. Ask first. Leave its installed app and existing runtimes alone.
-3. Copy back only the changed files. A full copy is 1.1 GB, but only 3 of 2,330 files differed last time.
-4. Measure with `--effects nnao --pace free` against the README table (NNAO row 7.28 ms, 1.72 ms over `off`), then compare pictures.
+DXMT's Metal wrapper has no command to give a texture to the vertex stage. The passes avoid it. Do not move the reference into a vertex shader, though that also works offline.
 
-## Working rules from the user
+Then run, and compare the numbers again:
 
-- Do not put pictures in the chat. Give a file link.
+```sh
+tests/nnao/run.sh
+python3 -I -B tests/check-identityv-render.py
+python3 -I -B tests/check-identityv-build.py
+python3 -I -B tests/check-local-fork.py
+```
+
+## Step 3 · Build DXMT
+
+**Not approved yet. Ask the user first.** On the Pro, `build/idv.DfKBtpQB` is the completed base:
+
+```sh
+bash scripts/identityv/render/build.sh "$PWD/build/idv.DfKBtpQB" --graphics
+```
+
+It works in a new `build/idv-render.XXXXXXXX`, builds offline and prints the path of the new runtime. It leaves the installed app, its wineserver and the existing runtimes alone. So should you: do not replace `build/identityv-graphics/Runtime` and do not install the result.
+
+Then stop and report the path to the user. The Pro cannot test it.
+
+## Step 4 · Test on the Air
+
+The user starts this on the Air. `PRO` is the address of the Pro, `BUILD` the folder from step 3 with its full path.
+
+```sh
+mkdir -p build/nnao && cp -cR build/identityv-graphics/Runtime build/nnao/Runtime
+rsync -rlc "PRO:BUILD/Runtime/" build/nnao/Runtime/    # by content: only 3 of 2,330 files differed last time
+R=$PWD/build/nnao/Runtime
+tests/idvbench/run.sh "$R" --effects nnao -- capture 240 --monitor 1
+tests/idvbench/run.sh "$R" --effects off -- bench --pace free --monitor 1
+tests/idvbench/run.sh "$R" --effects nnao -- bench --pace free --monitor 1
+```
+
+- `run.sh` fails by itself when NNAO never became active.
+- Compare the picture with the same frame from the old runtime. Differences should be small and without a pattern.
+- Before: `off` 5.56 ms, `nnao` 7.28 ms, so 1.72 ms for NNAO ([benchmark README](../tests/idvbench/README.md#effects)). Expect about 0.6 ms less. Run `off` and `nnao` with both runtimes on the same day, because the machine's speed changes.
+
+Done when the picture holds, the cost is measured, and the README table has the new row.
+
+## Rules from the user
+
+- No pictures in the chat. Give a file link.
 - Never use `pkill` or `killall`. Verify a PID, then stop only that one.
-- Commit only when asked, as `Lucifer Dev`, with no AI attribution.
-- Ask before using an uncertain third-party source.
-- The imported NNAO weights in `build/idvbench/lab` must not be published.
+- Commit and push only when asked, as `Lucifer Dev`, with no AI attribution. This repository is public.
+- Never commit the NNAO weights, in any form.
+- Ask before using an uncertain third-party source or downloading anything.
