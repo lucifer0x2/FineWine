@@ -40,6 +40,7 @@ class ExternalPackage {
   std::vector<WMT::Reference<WMT::Buffer>> buffers; // The last two hold the weights and the numbers.
   WMT::Reference<WMT::Texture> factor;
   uint32_t width = 0, height = 0;
+  bool dirty = false; // The package needs zeros, which Metal's header does not promise.
   std::vector<Command> commands;
   std::vector<wmtcmd_compute_settexture *> depths, pictures;
   Frame frame{};
@@ -136,7 +137,8 @@ class ExternalPackage {
     if (!grid.columns) return false;
     frame = {{int32_t(w), int32_t(h)}, {int32_t(grid.columns), int32_t(grid.rows)}, {grid.left, grid.top}, grid.cell, 1, {index.header.fade[0], index.header.fade[1]}, 0, 0, 0, 0, 0, 0};
     last = {};
-    for (size_t i = 0; i < index.buffers.size(); ++i) // New buffers are zero, which the package needs.
+    dirty = true;
+    for (size_t i = 0; i < index.buffers.size(); ++i)
       if (!(buffers[i] = buffer(device, index.buffers[i].length(grid.columns, grid.rows)))) return give("no memory for its buffers");
     factor = nullptr;
     if (!index.header.kind && !(factor = map(device, w, h))) return give("no memory for its factor map");
@@ -236,6 +238,17 @@ public:
     frame.linear = kind > 1;
     frame.left = settings.split ? w/2 : 0;
 
+    if (std::exchange(dirty, false)) {
+      auto pass = buffer.blitCommandEncoder();
+      for (size_t i = 0; i < index.buffers.size(); ++i) {
+        wmtcmd_blit_fillbuffer fill{};
+        fill.type = WMTBlitCommandFillBuffer;
+        fill.buffer = buffers[i];
+        fill.length = index.buffers[i].length(frame.grid[0], frame.grid[1]);
+        pass.encodeCommands(reinterpret_cast<const wmtcmd_blit_nop *>(&fill));
+      }
+      pass.endEncoding();
+    }
     for (auto c : depths) c->texture = depth;
     for (auto c : pictures) c->texture = target;
     auto compute = buffer.computeCommandEncoder(false);
