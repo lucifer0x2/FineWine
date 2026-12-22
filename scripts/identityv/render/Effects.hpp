@@ -61,19 +61,19 @@ public:
   }
 
   // Changes the picture after the shadows and before the interface. `shaded` says that shadows were drawn in
-  // this pass, whose fences this one then has to wait for.
+  // this pass, whose fences this one then has to wait for. Returns false if nothing was encoded.
   template<class Data, class Fences>
-  void change(WMT::Device device, WMT::CommandBuffer buffer, Data &data, Fences &fences, bool shaded) {
+  bool change(WMT::Device device, WMT::CommandBuffer buffer, Data &data, Fences &fences, bool shaded) {
     auto now = current(device);
-    if (!now.picture || !picture.ready()) return;
+    if (!now.picture || !picture.ready()) return false;
     auto update = [&](auto &&encoder) { data.fence_update.forEach([&](auto id) { encoder(fences[id]); }); };
     auto wait = [&](auto &&encoder) {
       data.fence_wait.forEach([&](auto id) { encoder(fences[id]); });
       if (shaded) update(encoder);
     };
     auto share = [](int percent) { return percent < 0 ? -1.f : percent*.01f; };
-    picture.run(device, buffer, data.depth.texture(), data.color.texture(), data.settings[2], data.settings[3],
-                {data.settings[0]*.01f, share(now.light), share(now.color), now.split || data.settings[1]}, wait, update);
+    return picture.run(device, buffer, data.depth.texture(), data.color.texture(), data.settings[2], data.settings[3],
+                       {data.settings[0]*.01f, share(now.light), share(now.color), now.split || data.settings[1]}, wait, update);
   }
 };
 

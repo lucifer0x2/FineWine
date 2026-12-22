@@ -59,10 +59,15 @@ class LiveGraphics {
 public:
   uint32_t encoded = 0;
 
-  // An external picture package, see Effects.hpp. Does nothing without one.
+  // An external picture package, see Effects.hpp. Later passes wait for the fences of this one and rely on it
+  // for everything before. If nothing ran here, an empty encoder has to hand them on.
   template<class Data, class Fences>
   void change(WMT::Device device, WMT::CommandBuffer buffer, Data &data, Fences &fences) {
-    external.change(device, buffer, data, fences, data.shadow);
+    if (external.change(device, buffer, data, fences, data.shadow) || data.shadow) return;
+    auto pass = buffer.blitCommandEncoder();
+    data.fence_wait.forEach([&](auto id) { pass.waitForFence(fences[id]); });
+    data.fence_update.forEach([&](auto id) { pass.updateFence(fences[id]); });
+    pass.endEncoding();
   }
 
   // An external package replaces NNAO when there is one.
