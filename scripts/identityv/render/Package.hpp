@@ -7,6 +7,7 @@
 #include "log/log.hpp"
 #include "thread.hpp"
 #include "util_string.hpp"
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -140,19 +141,30 @@ class OcclusionPackage {
       c.length = length;
       c.index = slot;
     };
+    // What is bound stays bound, so only changes are recorded.
+    std::array<uint32_t, 31> bound, seen;
+    bound.fill(~0u);
+    seen.fill(~0u);
     bytes(&frame, sizeof(frame), 0);
     for (size_t i = 0; i < index.passes.size(); ++i) {
       auto &pass = index.passes[i];
-      auto &state = add<wmtcmd_compute_setpso>(WMTComputeCommandSetPSO);
-      state.pso = pipelines[i];
-      state.threadgroup_size = {pass.threads[0], pass.threads[1], pass.threads[2]};
-      if (pass.constants) bytes(pass.constant, pass.constants*sizeof(int32_t), 1);
+      if (!i || pipelines[i] != pipelines[i-1] || !std::equal(pass.threads, pass.threads+3, index.passes[i-1].threads)) {
+        auto &state = add<wmtcmd_compute_setpso>(WMTComputeCommandSetPSO);
+        state.pso = pipelines[i];
+        state.threadgroup_size = {pass.threads[0], pass.threads[1], pass.threads[2]};
+      }
+      if (pass.constants) {
+        bytes(pass.constant, pass.constants*sizeof(int32_t), 1);
+        bound[1] = ~0u;
+      }
       for (uint32_t k = 0; k < pass.buffers; ++k) {
+        if (std::exchange(bound[pass.buffer[k].slot], pass.buffer[k].id) == pass.buffer[k].id) continue;
         auto &c = add<wmtcmd_compute_setbuffer>(WMTComputeCommandSetBuffer);
         c.buffer = buffers[pass.buffer[k].id];
         c.index = uint8_t(pass.buffer[k].slot);
       }
       for (uint32_t k = 0; k < pass.textures; ++k) {
+        if (std::exchange(seen[pass.texture[k].slot], pass.texture[k].id) == pass.texture[k].id) continue;
         auto &c = add<wmtcmd_compute_settexture>(WMTComputeCommandSetTexture);
         c.index = uint8_t(pass.texture[k].slot);
         if (pass.texture[k].id) c.texture = map;
