@@ -22,6 +22,8 @@ base="$(cd -P "${1:?Pass the completed FineWine build directory}" && pwd)"
 }
 . "$REPO/scripts/lib/sources-lock.sh"
 lock_load
+. "$REPO/scripts/identityv/xcode.sh"
+select_xcode
 test "$LOCK_SHA256" = 9548c1c9b04bf1df363496ee1145bc27d6f57be870905da3eae80a24ce8f0713
 test "$(git -C "$base/dxmt-src" rev-parse HEAD)" = "$DXMT_COMMIT"
 cmp "$REPO/finewine-sources.lock" "$base/finewine-runtime/share/finewine/finewine-sources.lock"
@@ -67,7 +69,7 @@ tools="$base/tools"
 cd "$work"
 /usr/bin/env -i PATH="$base/llvm-mingw/bin:$tools/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
   HOME="$work/home" TMPDIR="$work/tmp/" LC_ALL=C PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
-  MACOSX_DEPLOYMENT_TARGET=26.0 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
+  MACOSX_DEPLOYMENT_TARGET=26.0 DEVELOPER_DIR="$DEVELOPER_DIR" \
   IDV_METAL_BIN="$metal" CLANG_MODULE_CACHE_PATH="$work/cache" PKG_CONFIG_LIBDIR="$tools/lib/pkgconfig" \
   GIT_ALLOW_PROTOCOL=none REPO="$REPO" BASE="$base" \
   /usr/bin/sandbox-exec -D "WORK=$work" -D "REPO=$REPO" -f "$REPO/scripts/identityv/build.sb" \

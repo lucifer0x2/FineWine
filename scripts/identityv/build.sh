@@ -8,6 +8,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 unset DEVELOPER_DIR SDKROOT TOOLCHAINS
 . "$REPO/scripts/lib/sources-lock.sh"
 lock_load
+. "$HERE/xcode.sh"
 
 check_host(){
   local name version digest active bottle found failed=0
@@ -35,14 +36,8 @@ check_host(){
     fi
   done < "$HERE/host.lock"
   lock_file "$python/lib/python3.15/ensurepip/_bundled/pip-$IDV_PIP_VERSION-py3-none-any.whl" "$IDV_PIP_SHA256"
-  local xcode sdk sdkbuild candidate
-  for candidate in "/Applications/Xcode_$IDV_XCODE_VERSION.app" "/Applications/Xcode-$IDV_XCODE_VERSION.app" /Applications/Xcode.app; do
-    [ -d "$candidate/Contents/Developer" ] || continue
-    if [ "$(plutil -extract ProductBuildVersion raw "$candidate/Contents/version.plist" 2>/dev/null || true)" = "$IDV_XCODE_BUILD" ]; then
-      export DEVELOPER_DIR="$candidate/Contents/Developer"
-      break
-    fi
-  done
+  local xcode sdk sdkbuild
+  select_xcode || failed=1
   xcode="$(xcodebuild -version 2>/dev/null || true)"
   sdk="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null || true)"
   sdkbuild="$(xcrun --sdk macosx --show-sdk-build-version 2>/dev/null || true)"
