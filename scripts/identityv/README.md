@@ -11,6 +11,7 @@ python3 -I -B tests/check-local-fork.py
 python3 -I -B tests/check-identityv-build.py
 python3 -I -B tests/check-identityv-render.py
 python3 -I -B tests/check-identityv-package.py
+python3 -I -B tests/check-identityv-timing.py
 /bin/bash scripts/build-finewine.sh identityv check
 ```
 
@@ -54,6 +55,14 @@ python3 -I -B scripts/identityv/render/package.py --remove "$runtime" [occlusion
 [package.py](render/package.py) checks the format, the macOS version, both SHA-256 values and the range of every number. It copies the files into `share/finewine/idv-occlusion` or `idv-picture` of that private runtime together with a flat index, and names them in `runtime.json`, which the launcher passes on. It refuses applications, other profiles, and packages for private use without `--private`. [PackageIndex.hpp](render/PackageIndex.hpp) checks sizes, ranges and a sum of every file again inside the renderer. [Effects.hpp](render/Effects.hpp) loads in the background and [Package.hpp](render/Package.hpp) runs the passes.
 
 The NNAO switch and its strength control the occlusion package. The picture package runs whenever SUPER is on and the depth matches, also without a shadow method. Strength scales it too, and the split view leaves the left half alone. Without a package, while it loads, or after any refusal the frame looks as before, and the log receives one line with the reason. The status in the launcher knows only NNAO.
+
+A picture package needs the depth of every frame. After a gap of more than half a second it rises over 0.3 s, after a shorter one it goes on at full strength. While a package runs, the log counts the frames, at most every ten seconds and only when frames were missed or that changed:
+
+```
+IDV match: 600 frames in 10.0 s, 596 with depth, longest gap 3, first reason: two depth buffers
+```
+
+The reason is that of the first missed frame. Menus and loading screens have no depth. Gaps during play would show as flashes. [MatchLog.hpp](render/MatchLog.hpp) has all reasons.
 
 More settings lie in `idv-effects.txt` on the prefix's C: drive. The renderer reads it again every second while the game runs. Without the file, or for a missing or odd value, the defaults hold:
 
