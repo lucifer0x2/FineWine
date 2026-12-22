@@ -15,6 +15,7 @@ tests/terrain/run.sh bench-paused # compare shadow rebuild and reuse during a pa
 tests/terrain/run.sh smoke       # show five modes and quit
 tests/terrain/run.sh drag        # measure presentation and camera updates during synthetic drags
 tests/terrain/run.sh breeze      # export a 4 s stationary-camera Cinematic MP4
+tests/terrain/run.sh game-pack   # write clod.pack for tests/idvbench
 ```
 
 ### Interactive viewer

@@ -14,6 +14,7 @@ do {
     try mesh.verify()
     try FrameMeter.verify()
     if action == "guest-data" { try writeGuest(mesh); exit(0) }
+    if action == "game-pack" { try writeGamePack(mesh); exit(0) }
     if action == "compare" { try compare([.bilinear,.spatial,.temporal,.cinematic]); exit(0) }
     if action == "cpu" { exit(0) }
     guard let device = MTLCreateSystemDefaultDevice() else { throw Failure("Metal unavailable") }
@@ -51,7 +52,7 @@ do {
             } catch is Unavailable { print("UNAVAILABLE: \(mode.label)") }
         }
         if action == "export" { try compare(exported) }
-    default: throw Failure("Expected view, smoke, drag, cpu, test, export, frame N, pair, bench, bench-super, bench-paused, breeze or guest-data")
+    default: throw Failure("Expected view, smoke, drag, cpu, test, export, frame N, pair, bench, bench-super, bench-paused, breeze, guest-data or game-pack")
     }
 } catch {
     fputs("Terrain: \(error)\n", stderr)
