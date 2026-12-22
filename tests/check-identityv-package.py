@@ -158,7 +158,7 @@ class Staging(unittest.TestCase):
         for path, value, words in (
                 (["format"], 2, "format"), (["format"], True, "format"), (["macos"], "99.0", "needs macOS"), (["use"], "private", "private"),
                 (["version"], "1; x", "version"), (["fade"], [4, 1.5], "fade"), (["glow"], [0.5, 2], "glow"),
-                (["grid", "cellDenominator"], 0, "cell"), (["grid", "multiple"], 8.5, "grid"),
+                (["grid", "cellDenominator"], 0, "cell"), (["grid", "multiple"], 8.5, "grid"), (["grid", "minimum"], 8, "grid"),
                 (["buffers", 1, "stride"], 1 << 20, "stride"), (["buffers", 1, "scale"], 9, "scale"), (["buffers", 1, "name"], "weights", "buffer list"),
                 (["textures", 0, "format"], "RGBA32Float", "factor map"), (["passes"], [], "pass list"),
                 (["passes", 0, "function"], "a b", "odd name"), (["passes", 0, "size"], "huge", "unknown size"),
@@ -208,7 +208,7 @@ class Staging(unittest.TestCase):
         package.stage(self.source, self.runtime, system=SYSTEM)
         good = (place / "index.bin").read_bytes()[:-8]
         first = 88 + 2*16  # Header and two buffers.
-        for at, value in ((8+16, 0), (8+16+4, 40), (56, 0), (64, 0), (88+4, 9), (88+16+12, 0), (88+16+8, 99),
+        for at, value in ((8+16, 0), (8+16+4, 40), (56, 0), (64, 0), (68, 8), (88+4, 9), (88+16+12, 0), (88+16+8, 99),
                           (first+32, 3), (first+40, 0), (first+52, 4096), (first+64, 9), (first+100, 7), (first+104, 0), (first+108, 3),
                           (first+152, 3), (first+160, 2)):
             with self.subTest(at=at):

@@ -103,7 +103,7 @@ def index(manifest, files):
     raw = struct.pack("<4sI16s4I", b"IDVO", 1, version.encode(), len(manifest["passes"]), len(names), len(files[FILES[0]]), len(files[FILES[1]]))
     raw += struct.pack("<2Q", *(checksum(files[f]) for f in FILES))
     raw += struct.pack("<4I", number(grid["cellNumerator"], 1, 1 << 16, "The cell"), number(grid["cellDenominator"], 1, 1 << 16, "The cell"),
-                       number(grid["multiple"], 1, 64, "The grid"), number(grid["minimum"], 1, 4096, "The grid"))
+                       number(grid["multiple"], 1, 64, "The grid"), number(grid["minimum"], 32, 4096, "The grid"))
     raw += struct.pack("<4f", *rising(manifest["fade"], 1e6, "The fade"), *rising(manifest["glow"], 1, "The glow"))
     raw += b"".join(map(pack_buffer, manifest["buffers"])) + b"".join(pack_pass(p, buffers, textures) for p in manifest["passes"])
     return raw + struct.pack("<Q", checksum(raw))

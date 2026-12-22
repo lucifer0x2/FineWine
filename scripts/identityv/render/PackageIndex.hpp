@@ -122,7 +122,7 @@ struct PackageIndex {
     auto &h = header;
     auto rising = [](const float *f, float top) { return std::isfinite(f[0]) && std::isfinite(f[1]) && f[0] >= 0 && f[0] < f[1] && f[1] <= top; };
     if (strnlen(h.version, sizeof(h.version)) == sizeof(h.version) || !within(h.cellNumerator, 1, 1 << 16) || !within(h.cellDenominator, 1, 1 << 16) ||
-        !within(h.multiple, 1, 64) || !within(h.minimum, 1, 4096) || !rising(h.fade, 1e6f) || !rising(h.glow, 1.f)) return "a number is out of range";
+        !within(h.multiple, 1, 64) || !within(h.minimum, 32, 4096) || !rising(h.fade, 1e6f) || !rising(h.glow, 1.f)) return "a number is out of range";
     for (auto &b : buffers) if (!valid(b)) return "a buffer is out of range";
     for (auto &p : passes) if (!valid(p)) return "a pass is out of range";
     if (!file(L"passes.metallib", 1 << 24, code) || code.size() != h.code || sum(code.data(), code.size()) != h.codeSum) return "the library is missing or damaged";
@@ -130,7 +130,8 @@ struct PackageIndex {
     return {};
   }
 
-  // The grid for a picture of w x h pixels. No columns means that it does not fit.
+  // The grid for a picture of w x h pixels. No columns means that it does not fit. The smallest
+  // grid still has one entry at the largest scale.
   Grid layout(uint32_t w, uint32_t h) const {
     if (!within(w, 1, 16384) || !within(h, 1, 16384)) return {};
     Grid g;
