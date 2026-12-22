@@ -1,11 +1,11 @@
-// Runner for an optional external occlusion package: depth goes in, a factor for every pixel comes
-// out, a second step applies it to the picture. package.py stages the files and a flat index, which
-// PackageIndex.hpp reads. Anything unexpected leaves the package out and the caller keeps NNAO.
+// Runner for optional external packages. An occlusion package turns depth into a factor for every pixel
+// and applies it in a second step. A picture package reads color and depth and changes the picture in its
+// last step. package.py stages the files and a flat index, which PackageIndex.hpp reads. Anything
+// unexpected leaves the package out.
 #pragma once
 #include "Metal.hpp"
 #include "PackageIndex.hpp"
 #include "log/log.hpp"
-#include "thread.hpp"
 #include "util_string.hpp"
 #include <algorithm>
 #include <atomic>
@@ -16,7 +16,7 @@
 
 namespace dxmt {
 
-class OcclusionPackage {
+class ExternalPackage {
   using Clock = std::chrono::steady_clock;
   enum : int { Unused, Loading, Ready, Refused };
   struct Command { // Large enough for every compute command.
@@ -25,19 +25,23 @@ class OcclusionPackage {
   struct Frame {
     int32_t back[2], grid[2], corner[2];
     float cell, blend, fade[2];
+    float hold, light, color; // From here on for picture packages.
+    uint32_t linear, left, unused;
   };
-  static_assert(sizeof(Frame) == 40);
+  static_assert(sizeof(Frame) == 64);
 
+  const wchar_t *const variable;
+  const std::string name;
   std::atomic_int stage{Unused};
-  dxmt::thread loader;
   PackageIndex index;
   WMT::Reference<WMT::Library> library;
   std::vector<WMT::Reference<WMT::ComputePipelineState>> pipelines; // One for each pass.
   std::array<WMT::Reference<WMT::RenderPipelineState>, 4> apply;
-  std::vector<WMT::Reference<WMT::Buffer>> buffers; // The last one holds the weights.
+  std::vector<WMT::Reference<WMT::Buffer>> buffers; // The last two hold the weights and the numbers.
   WMT::Reference<WMT::Texture> factor;
+  uint32_t width = 0, height = 0;
   std::vector<Command> commands;
-  std::vector<wmtcmd_compute_settexture *> depths;
+  std::vector<wmtcmd_compute_settexture *> depths, pictures;
   Frame frame{};
   Clock::time_point last{};
   bool announced = false;
@@ -61,19 +65,31 @@ class OcclusionPackage {
     return out;
   }
 
+  static WMT::Reference<WMT::Texture> map(WMT::Device device, uint32_t w, uint32_t h) {
+    WMTTextureInfo info{};
+    info.type = WMTTextureType2D;
+    info.pixel_format = WMTPixelFormatR16Float;
+    info.usage = WMTTextureUsage(WMTTextureUsageShaderRead | WMTTextureUsageShaderWrite);
+    info.options = WMTResourceStorageModePrivate;
+    info.width = w;
+    info.height = h;
+    info.depth = info.mipmap_level_count = info.sample_count = info.array_length = 1;
+    return device.newTexture(info);
+  }
+
   static int format(WMTPixelFormat f) {
     return f == WMTPixelFormatRGBA8Unorm ? 0 : f == WMTPixelFormatBGRA8Unorm ? 1 :
         f == WMTPixelFormatRGBA8Unorm_sRGB ? 2 : f == WMTPixelFormatBGRA8Unorm_sRGB ? 3 : -1;
   }
 
   bool give(const char *reason) {
-    Logger::warn(str::format("IDV occlusion package given up, NNAO stays: ", reason));
+    Logger::warn(str::format("IDV ", name, " package given up: ", reason));
     stage = Refused;
     return false;
   }
 
-  // Runs once on its own thread. Returns the reason for a refusal.
-  std::string load(WMT::Device device) {
+  // Returns the reason for a refusal.
+  std::string read(WMT::Device device) {
     auto pool = WMT::MakeAutoreleasePool();
     std::vector<char> code, weights;
     if (auto reason = index.read(code, weights); !reason.empty()) return reason;
@@ -104,37 +120,33 @@ class OcclusionPackage {
       state = device.newRenderPipelineState(info, error);
       if (!state) return "the last step cannot be built";
     }
-    buffers.resize(index.buffers.size()+1);
-    buffers.back() = buffer(device, weights.size(), weights.data());
-    return buffers.back() ? "" : "out of memory";
+    buffers.resize(index.buffers.size()+2);
+    const float none = 0;
+    auto &numbers = index.numbers;
+    buffers[index.buffers.size()] = buffer(device, weights.size(), weights.data());
+    buffers.back() = buffer(device, numbers.empty() ? sizeof(none) : numbers.size()*sizeof(float), numbers.empty() ? &none : numbers.data());
+    return buffers.back() && buffers[index.buffers.size()] ? "" : "out of memory";
   }
 
   // Buffers, the factor map and the list of commands belong to one back buffer size.
   bool resize(WMT::Device device, uint32_t w, uint32_t h) {
-    if (factor && frame.back[0] == int32_t(w) && frame.back[1] == int32_t(h)) return true;
-    factor = nullptr;
+    if (width == w && height == h) return true;
+    width = height = 0;
     auto grid = index.layout(w, h);
     if (!grid.columns) return false;
-    frame = {{int32_t(w), int32_t(h)}, {int32_t(grid.columns), int32_t(grid.rows)}, {grid.left, grid.top}, grid.cell, 1, {index.header.fade[0], index.header.fade[1]}};
+    frame = {{int32_t(w), int32_t(h)}, {int32_t(grid.columns), int32_t(grid.rows)}, {grid.left, grid.top}, grid.cell, 1, {index.header.fade[0], index.header.fade[1]}, 0, 0, 0, 0, 0, 0};
     last = {};
     for (size_t i = 0; i < index.buffers.size(); ++i) // New buffers are zero, which the package needs.
       if (!(buffers[i] = buffer(device, index.buffers[i].length(grid.columns, grid.rows)))) return give("no memory for its buffers");
-    WMTTextureInfo info{};
-    info.type = WMTTextureType2D;
-    info.pixel_format = WMTPixelFormatR16Float;
-    info.usage = WMTTextureUsage(WMTTextureUsageShaderRead | WMTTextureUsageShaderWrite);
-    info.options = WMTResourceStorageModePrivate;
-    info.width = w;
-    info.height = h;
-    info.depth = info.mipmap_level_count = info.sample_count = info.array_length = 1;
-    auto map = device.newTexture(info);
-    if (!map) return give("no memory for its factor map");
+    factor = nullptr;
+    if (!index.header.kind && !(factor = map(device, w, h))) return give("no memory for its factor map");
 
     size_t count = 1;
     for (auto &pass : index.passes) count += 3 + pass.buffers + pass.textures;
     commands.clear();
     commands.reserve(count);
     depths.clear();
+    pictures.clear();
     auto bytes = [&](const void *data, uint64_t length, uint8_t slot) {
       auto &c = add<wmtcmd_compute_setbytes>(WMTComputeCommandSetBytes);
       c.bytes.set(const_cast<void *>(data));
@@ -167,74 +179,91 @@ class OcclusionPackage {
         if (std::exchange(seen[pass.texture[k].slot], pass.texture[k].id) == pass.texture[k].id) continue;
         auto &c = add<wmtcmd_compute_settexture>(WMTComputeCommandSetTexture);
         c.index = uint8_t(pass.texture[k].slot);
-        if (pass.texture[k].id) c.texture = map;
-        else depths.push_back(&c);
+        if (pass.texture[k].id == 1) c.texture = factor;
+        else (pass.texture[k].id ? pictures : depths).push_back(&c);
       }
       auto &c = add<wmtcmd_compute_dispatch>(WMTComputeCommandDispatch);
       auto size = pass.size == 0 ? std::array{1u, 1u} : pass.size == 1 ?
           std::array{grid.columns >> pass.scale, grid.rows >> pass.scale} : std::array{w, h};
       c.size = {(size[0]+pass.block[0]-1)/pass.block[0], (size[1]+pass.block[1]-1)/pass.block[1], pass.layers};
     }
-    factor = std::move(map);
+    width = w;
+    height = h;
     return true;
   }
 
 public:
-  ~OcclusionPackage() {
-    if (loader.joinable()) loader.join();
+  ExternalPackage(const wchar_t *variable, const char *name) : variable(variable), name(name) {}
+
+  bool ready() const { return stage == Ready; }
+
+  // Called on the thread that also watches the settings, so no frame waits for it.
+  void load(WMT::Device device) {
+    if (stage != Unused || !index.locate(variable)) return;
+    stage = Loading;
+    auto reason = read(device);
+    if (!reason.empty()) Logger::warn(str::format("IDV ", name, " package refused, the picture stays as without it: ", reason));
+    stage = reason.empty() ? Ready : Refused;
   }
 
-  // Returns false if the package is not there (yet) or cannot serve this target. The first call
-  // starts loading in the background, so no frame waits for it.
-  template<class Data, class Fences>
-  bool shade(WMT::Device device, WMT::CommandBuffer buffer, Data &data, Fences &fences) {
-    if (stage == Unused) {
-      stage = Refused;
-      if (index.locate()) {
-        stage = Loading;
-        loader = dxmt::thread([this, device] {
-          auto reason = load(device);
-          if (!reason.empty()) Logger::warn(str::format("IDV occlusion package refused, NNAO stays: ", reason));
-          stage = reason.empty() ? Ready : Refused;
-        });
-      }
-    }
+  struct Settings {
+    float strength = 1;            // Of the factor.
+    float light = -1, color = -1;  // Of a changed picture. Below 0 the package decides.
+    bool split = false;            // The left half stays as it is.
+  };
+
+  // Returns false if the package cannot serve this target. `wait` and `update` get each encoder.
+  template<class Wait, class Update>
+  bool run(WMT::Device device, WMT::CommandBuffer buffer, WMT::Texture depth, WMT::Texture target, uint32_t w, uint32_t h,
+           const Settings &settings, Wait &&wait, Update &&update) {
     if (stage != Ready) return false;
-    uint32_t w = data.settings[2], h = data.settings[3];
-    auto target = data.color.texture();
     auto kind = format(target.pixelFormat());
     if (kind < 0 || !resize(device, w, h)) {
-      if (stage == Ready && !std::exchange(announced, true)) Logger::warn(str::format("IDV occlusion package skips ", w, "x", h, ", NNAO stays"));
+      if (stage == Ready && !std::exchange(announced, true)) Logger::warn(str::format("IDV ", name, " package skips ", w, "x", h));
       return false;
     }
-    if (!std::exchange(announced, true)) Logger::info(str::format("IDV occlusion package ", index.header.version, " active at ", w, "x", h));
+    if (!std::exchange(announced, true)) Logger::info(str::format("IDV ", name, " package ", index.header.version, " active at ", w, "x", h));
 
-    // The state inside follows the picture with a time constant of half a second.
+    // What is kept inside follows the time, not the number of frames. A pause starts anew.
     auto now = Clock::now();
     float seconds = std::chrono::duration<float>(now - last).count();
-    frame.blend = last == Clock::time_point{} || seconds > .5f ? 1.f : 1.f - std::exp(-2.f*seconds);
+    bool fresh = last == Clock::time_point{} || seconds > .5f;
     last = now;
-    for (auto c : depths) c->texture = data.depth.texture();
+    frame.blend = fresh ? 1.f : 1.f - std::exp(-2.f*seconds);
+    frame.hold = fresh ? 0.f : std::exp2(-index.header.halvings*seconds);
+    frame.light = settings.strength*(settings.light < 0 ? index.header.light : settings.light);
+    frame.color = settings.strength*(settings.color < 0 ? index.header.color : settings.color);
+    frame.linear = kind > 1;
+    frame.left = settings.split ? w/2 : 0;
+
+    for (auto c : depths) c->texture = depth;
+    for (auto c : pictures) c->texture = target;
     auto compute = buffer.computeCommandEncoder(false);
-    data.fence_wait.forEach([&](auto id) { compute.waitForFence(fences[id]); });
+    wait([&](auto &&fence) { compute.waitForFence(fence); });
     compute.encodeCommands(reinterpret_cast<const wmtcmd_compute_nop *>(commands.front().bytes));
     compute.endEncoding();
 
-    struct { float strength; uint32_t linear; float glow[2]; uint32_t left, unused; } settings{
-        data.settings[0]*.01f, kind > 1, {index.header.glow[0], index.header.glow[1]}, data.settings[1] ? w/2 : 0, 0};
     WMTRenderPassInfo info;
     WMT::InitializeRenderPassInfo(info);
     info.colors[0].texture = target;
     info.colors[0].load_action = WMTLoadActionLoad;
     info.colors[0].store_action = WMTStoreActionStore;
     auto pass = buffer.renderCommandEncoder(info);
-    data.fence_wait.forEach([&](auto id) { pass.waitForFence(fences[id], WMTRenderStageFragment); });
+    wait([&](auto &&fence) { pass.waitForFence(fence, WMTRenderStageFragment); });
     pass.setViewport({0, 0, double(w), double(h), 0, 1});
     pass.setRenderPipelineState(apply[kind]);
-    pass.setFragmentTexture(factor, 0);
-    pass.setFragmentBytes(&settings, sizeof(settings), 0);
+    auto &header = index.header;
+    if (header.kind) pass.setFragmentBytes(&frame, sizeof(frame), 0);
+    else {
+      struct { float strength; uint32_t linear; float glow[2]; uint32_t left, unused; } factors{
+          settings.strength, frame.linear, {header.glow[0], header.glow[1]}, frame.left, 0};
+      pass.setFragmentBytes(&factors, sizeof(factors), 0);
+    }
+    for (uint32_t i = 0; i < header.drawBuffers; ++i) pass.setFragmentBuffer(buffers[header.drawBuffer[i].id], 0, uint8_t(header.drawBuffer[i].slot));
+    for (uint32_t i = 0; i < header.drawTextures; ++i)
+      pass.setFragmentTexture(header.drawTexture[i].id ? WMT::Texture(factor) : depth, uint8_t(header.drawTexture[i].slot));
     pass.drawPrimitives(WMTPrimitiveTypeTriangle, 0, 3);
-    data.fence_update.forEach([&](auto id) { pass.updateFence(fences[id], WMTRenderStageFragment); });
+    update([&](auto &&fence) { pass.updateFence(fence, WMTRenderStageFragment); });
     pass.endEncoding();
     return true;
   }

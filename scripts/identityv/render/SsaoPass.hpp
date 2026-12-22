@@ -3,7 +3,7 @@ struct SsaoData : EncoderData {
   TextureViewRef color, depth;
   WMT::Reference<WMT::RenderPipelineState> pipeline;
   uint32_t settings[4];
-  bool classic;
+  bool shadow, classic; // Without shadow only an external picture package may run.
 };
 
 void ArgumentEncodingContext::ssao(Rc<Texture> &target, uint64_t view, Rc<Texture> &depth,
@@ -19,6 +19,7 @@ void ArgumentEncodingContext::ssao(Rc<Texture> &target, uint64_t view, Rc<Textur
   data->color = access(target, view, ResourceAccess::ReadWrite);
   data->depth = access(depth, depth->fullView, ResourceAccess::Read);
   data->pipeline = pipeline;
+  data->shadow = request & (2u << 16);
   data->classic = request & (1u << 23);
   data->settings[0] = (request >> 8) & 255;
   data->settings[1] = (request >> 16) & 1;

@@ -17,6 +17,7 @@ class ComparisonControl {
   uint64_t last = ~uint64_t(0);
   unsigned frames = 0;
   const bool v3 = env::getEnvVar("IDV_NATIVE_RENDER") == "v3";
+  const bool picture = GetEnvironmentVariableW(L"DXMT_IDV_PICTURE", nullptr, 0) != 0;
 
 #if __has_include("Live.hpp")
   const bool v4 = env::getEnvVar("IDV_NATIVE_RENDER") == "v4";
@@ -61,9 +62,9 @@ public:
   }
 
   uint32_t contactRequest() const {
-    if (v4) {
+    if (v4) { // An external picture package uses the same place, also without a shadow method.
       auto r = graphicsRequest();
-      return r & (2u << 16) ? r : 0;
+      return r & (2u << 16) || picture ? r : 0;
     }
     if (!v3 || !view) return 0;
     auto r = __atomic_load_n(&view->request, __ATOMIC_ACQUIRE);

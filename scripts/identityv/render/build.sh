@@ -56,7 +56,7 @@ if [[ "${2:-}" = --ssao || "${2:-}" = --graphics ]]; then
 fi
 if [[ "${2:-}" = --graphics ]]; then
   target="$work/src/src/dxmt"
-  cp "$render"/Live.{metal,hpp} "$render"/{Package,PackageIndex}.hpp "$render"/{Anime,Occlusion}.metal "$target/"
+  cp "$render"/Live.{metal,hpp} "$render"/{Effects,EffectControl,Package,PackageIndex}.hpp "$render"/{Anime,Occlusion}.metal "$target/"
   python3 -I -B "$render"/prepare.py "$REPO/build/identityv-graphics" "$target"
   python3 -I -B "$render"/embed.py "$target"
   git -C "$work/src" apply "$render/live.patch"
@@ -109,11 +109,11 @@ elif [[ "$variant" = --super || "$variant" = --flow ]]; then
     cp "$target/Anime4K.txt" Runtime/share/finewine/Anime4K.txt
     LC_ALL=C grep -aq 'idv_nnao' "$dll"
     LC_ALL=C grep -aq 'idv_anime' "$dll"
-    LC_ALL=C grep -aq 'IDV occlusion package' "$dll"
+    LC_ALL=C grep -aq 'IDV effects: ' "$dll"
     plutil -insert graphics.dxmt.nativeGraphics -string v1 Runtime/runtime.json
     plutil -insert graphics.dxmt.nativeDetail -string v1 Runtime/runtime.json
     plutil -insert graphics.dxmt.shadowSelection -string v1 Runtime/runtime.json
-    plutil -insert graphics.dxmt.occlusionPackage -string v1 Runtime/runtime.json
+    plutil -insert graphics.dxmt.externalPackages -string v2 Runtime/runtime.json
     plutil -replace id -string finewine-12.0-rc1-idv-9548c1c9b04b-graphics-detail-v2 Runtime/runtime.json
   fi
 fi
