@@ -42,18 +42,30 @@ test ! -e "$staged" && test ! -L "$staged" && cp -cR "${runtime:?Set the printed
 
 The IdentityV launcher packages this staged copy or an explicit `IDV_GRAPHICS_RUNTIME`. It selects `IDV_NATIVE_RENDER=v4` and owns the request in the 16-byte `C:\idv-render-v4.bin` file. [ComparisonControl](render/Comparison.hpp) reads it and reports the effective settings. A missing control leaves the effects off. SUPER and Detail operate on the finished picture. Anime4K requires compatible 2× spatial scaling. SSAO and NNAO share [game-specific depth matching](render/SsaoMatch.hpp) and skip unmatched frames. Test new games separately.
 
-### Optional external occlusion package
+### Optional external packages
 
-A `--graphics` runtime can take an occlusion package from outside this repository in place of NNAO: a folder with a compiled Metal library, a file of 16-bit numbers and a `manifest.json` that lists buffers and passes. Depth goes in, a factor for every pixel comes out, and a last step applies it to the picture. The package is data. Nothing in this fork contains, builds or downloads one.
+A `--graphics` runtime can take two packages from outside this repository. An occlusion package replaces NNAO: depth goes in, a factor for every pixel comes out, and a last step applies it. A picture package reads color and depth and changes the picture after the shadows and before the interface. Each is a folder with a compiled Metal library, a file of 16-bit numbers and a `manifest.json` that lists buffers and passes. They are data. Nothing in this fork contains, builds or downloads one.
 
 ```sh
-python3 -I -B scripts/identityv/render/package.py /path/to/package "$runtime"   # stage or replace
-python3 -I -B scripts/identityv/render/package.py --remove "$runtime"          # back to NNAO
+python3 -I -B scripts/identityv/render/package.py /path/to/package "$runtime"          # stage or replace
+python3 -I -B scripts/identityv/render/package.py --remove "$runtime" [occlusion|picture]
 ```
 
-[package.py](render/package.py) checks the format, the macOS version, both SHA-256 values and the range of every number. It copies the files into `share/finewine/idv-occlusion` of that private runtime together with a flat index, and sets `DXMT_IDV_OCCLUSION` in `runtime.json`, which the launcher passes on. It refuses applications, other profiles, and packages for private use without `--private`. [PackageIndex.hpp](render/PackageIndex.hpp) checks sizes, ranges and a sum of every file again inside the renderer. [Package.hpp](render/Package.hpp) loads in the background and runs the passes.
+[package.py](render/package.py) checks the format, the macOS version, both SHA-256 values and the range of every number. It copies the files into `share/finewine/idv-occlusion` or `idv-picture` of that private runtime together with a flat index, and names them in `runtime.json`, which the launcher passes on. It refuses applications, other profiles, and packages for private use without `--private`. [PackageIndex.hpp](render/PackageIndex.hpp) checks sizes, ranges and a sum of every file again inside the renderer. [Effects.hpp](render/Effects.hpp) loads in the background and [Package.hpp](render/Package.hpp) runs the passes.
 
-The NNAO switch, its strength and the split view control the package. SSAO is unaffected. Without a package, while it loads, or after any refusal the frame gets NNAO as before, and `DXMT_LOG_PATH` receives one line with the reason. The status in the launcher says NNAO in both cases. The control file has no room for a second choice, so comparing the package with NNAO needs two runtimes. Keep a runtime with a package private.
+The NNAO switch and its strength control the occlusion package. The picture package runs whenever SUPER is on and the depth matches, also without a shadow method. Strength scales it too, and the split view leaves the left half alone. Without a package, while it loads, or after any refusal the frame looks as before, and the log receives one line with the reason. The status in the launcher knows only NNAO.
+
+More settings lie in `idv-effects.txt` on the prefix's C: drive. The renderer reads it again every second while the game runs. Without the file, or for a missing or odd value, the defaults hold:
+
+```
+picture = on          # or off
+light = 80            # 0 to 100, change of brightness
+color = 50            # 0 to 100, change of color
+split = off           # on leaves the left half alone
+occlusion = package   # or nnao, to compare them
+```
+
+The file is not in the runtime on purpose. The launcher verifies the signature of the application before it starts Wine, and a file that changes inside would break it. Keep a runtime with a package private.
 
 Omit the option for the original v1 presenter. The `--depth`, `--super`, `--flow`, `--ssao` and `--timing` builds are separate diagnostic or comparison profiles. Only `--graphics` produces the graphics-detail-v2 runtime for the main launcher. Test with the launcher's disposable graphics guest before deploying a new candidate.
 
