@@ -14,7 +14,8 @@ State on 2026-12-22, branch `research/faster-nnao`. To be continued on the MacBo
 ## Step 1 · Check the starting point
 
 ```sh
-git fetch origin && git switch research/faster-nnao
+git fetch origin && git switch research/faster-nnao && git pull --ff-only
+ls tests/nnao        # must exist, otherwise the pull did not arrive
 tests/nnao/run.sh
 ```
 
