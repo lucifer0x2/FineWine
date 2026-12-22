@@ -78,3 +78,14 @@ Same machine and day, `graphics-detail-v2` runtime, uncapped, virtual display at
 | `nnao,anime3d,detail` | 8.06 | 2.50 | 122 |
 
 NNAO was checked on frame 240 against `off`: it darkens 11% of the pixels, in the clod's crevices, at contacts and on the characters, and brightens none. `capture` reads the back buffer before presentation, so SUPER, Detail and Anime4K never appear in `frame.png`. Photograph the window to see them.
+
+### Faster NNAO on the M3 Pro
+
+2026-12-22, Apple M3 Pro, built-in 120 Hz display (`--monitor 0`), the `graphics-detail-v2` runtime before and after [task 002](../../tasks/002-neural-occlusion-handoff.md). On this display `--pace free` still stops at 120 FPS in every configuration, so the interval cannot show an effect's cost. `--passes` can: NNAO is drawn right after the composite and lands in the `post` pass. Medians of three 600-frame runs, in two rounds, the second in reverse order. The rounds differed by at most 0.006 ms.
+
+| Runtime | `off` post ms | `nnao` post ms | NNAO cost ms |
+|---|---:|---:|---:|
+| Before: three passes | 1.25 | 2.61 | 1.36 |
+| After: four passes, `tests/nnao` | 1.25 | 2.16 | 0.91 |
+
+Frame 240 with NNAO, after against before: a mean difference of 0.13 on a 0–255 scale. 0.6% of the pixels differ by more than 2 and 185 pixels by more than 8, mostly at depth edges. The difference has no 4x4 pattern. Both versions darken about 15% of the pixels against `off` and brighten none.

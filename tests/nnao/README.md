@@ -1,13 +1,13 @@
 # Faster NNAO
 
-The same network and samples as the shipped NNAO in 60 to 70% of the time. `FastOcclusion.metal` is written to be moved into `scripts/identityv/render/Live.metal`. How: [task 002](../../tasks/002-neural-occlusion-handoff.md).
+The NNAO in `scripts/identityv/render/Live.metal` against the shipped one it replaced, which `Shipped.metal` keeps as the baseline. The same network and samples in 60 to 70% of the time. How it was ported: [task 002](../../tasks/002-neural-occlusion-handoff.md).
 
 ```sh
 tests/nnao/run.sh          # accuracy, about 5 seconds
 tests/nnao/run.sh --time   # and GPU time, on an idle machine
 ```
 
-Needs Swift and `build/identityv-graphics/` with `nnao_extras.zip` and the two Anime4K files, as the graphics build does. No Wine, no DXMT build, no network. The weights are made on the spot and stay under ignored `build/`. They have no confirmed right to be redistributed, so never commit `ao.bin`, `LiveWeights.metal` or `HalfWeights.metal`.
+Needs Swift and `build/identityv-graphics/` with `nnao_extras.zip` and the two Anime4K files, as the graphics build does. No Wine, no DXMT build, no network. The weights are made on the spot and stay under ignored `build/`. They have no confirmed right to be redistributed, so never commit `ao.bin` or `LiveWeights.metal`.
 
 ## Expected result
 
@@ -39,8 +39,7 @@ A half-size network was faster (0.66 ms) but less accurate (0.70 on frame 240).
 
 | File | Content |
 |---|---|
-| `FastOcclusion.metal` | The four passes |
+| `Shipped.metal` | The three passes the faster NNAO replaced, renamed `shipped_*`. The four new ones are in `Live.metal` |
 | `Reference.metal` | The slow average the errors are measured against |
 | `main.swift`, `Gpu.swift`, `Frames.swift` | The comparison |
-| `weights.py` | 16-bit copy of the weights |
 | `frames/`, `frames.py` | Depth of benchmark frames 60, 240, 420 and 540, without loss at 24 bits, and how they were packed |

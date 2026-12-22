@@ -4,8 +4,8 @@
 class LiveGraphics {
   using State = WMT::Reference<WMT::RenderPipelineState>;
   using Image = WMT::Reference<WMT::Texture>;
-  State convolution, geometry, occlusion, rgba, bgra;
-  Image featureA, featureB, normals, map;
+  State convolution, reference, geometry, occlusion, rgba, bgra;
+  Image featureA, featureB, foreground, surface, packed;
 
   static bool target(WMT::Device device, Image &image, unsigned w, unsigned h, WMTPixelFormat format) {
     if (image && image.width() == w && image.height() == h) return true;
@@ -58,28 +58,44 @@ class LiveGraphics {
 public:
   uint32_t encoded = 0;
 
+  // NNAO in four passes, see Live.metal. The first three read the depth and the last touches the
+  // color, so each waits for the fences. Only the last updates them.
   template<class Data, class Fences>
   void shade(WMT::Device device, WMT::Library lib, WMT::CommandBuffer buffer, Data &data, Fences &fences) {
     auto w = data.settings[2], h = data.settings[3];
-    bool ready = state(device, lib, geometry, "idv_geometry", WMTPixelFormatRGBA16Float) &&
-        state(device, lib, occlusion, "idv_occlusion", WMTPixelFormatR16Float) &&
-        target(device, normals, w, h, WMTPixelFormatRGBA16Float) &&
-        target(device, map, w, h, WMTPixelFormatR16Float);
-    if (ready) {
-      auto pass = begin(buffer, normals);
+    bool ready = state(device, lib, reference, "idv_fast_reference", WMTPixelFormatR32Float) &&
+        state(device, lib, geometry, "idv_fast_geometry", WMTPixelFormatRGBA16Float) &&
+        state(device, lib, occlusion, "idv_fast_occlusion", WMTPixelFormatRGBA16Float) &&
+        target(device, foreground, 1, 1, WMTPixelFormatR32Float) &&
+        target(device, surface, (w+1)/2, (h+1)/2, WMTPixelFormatRGBA16Float) &&
+        target(device, packed, w, h, WMTPixelFormatRGBA16Float);
+    auto wait = [&](WMT::RenderCommandEncoder &pass) {
       data.fence_wait.forEach([&](auto id) { pass.waitForFence(fences[id], WMTRenderStageFragment); });
-      draw(pass, geometry, data.depth.texture());
+    };
+    if (ready) {
+      auto depth = data.depth.texture();
+      auto pass = begin(buffer, foreground);
+      wait(pass);
+      draw(pass, reference, depth);
       pass.endEncoding();
-      pass = begin(buffer, map);
-      draw(pass, occlusion, normals);
+      pass = begin(buffer, surface);
+      wait(pass);
+      pass.setFragmentTexture(foreground, 1);
+      draw(pass, geometry, depth);
+      pass.endEncoding();
+      pass = begin(buffer, packed);
+      wait(pass);
+      pass.setFragmentBytes(data.settings, sizeof(data.settings), 0);
+      pass.setFragmentTexture(foreground, 1);
+      pass.setFragmentTexture(surface, 2);
+      draw(pass, occlusion, depth);
       pass.endEncoding();
     }
     auto pass = begin(buffer, data.color.texture(), true);
-    data.fence_wait.forEach([&](auto id) { pass.waitForFence(fences[id], WMTRenderStageFragment); });
+    wait(pass);
     if (ready) {
       pass.setFragmentBytes(data.settings, sizeof(data.settings), 0);
-      pass.setFragmentTexture(map, 1);
-      draw(pass, data.pipeline, normals);
+      draw(pass, data.pipeline, packed);
       encoded |= 1u << 20;
     }
     data.fence_update.forEach([&](auto id) { pass.updateFence(fences[id], WMTRenderStageFragment); });

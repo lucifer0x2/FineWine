@@ -4,7 +4,9 @@ State on 2026-12-22, branch `research/faster-nnao`. To be continued on the MacBo
 
 **Goal.** NNAO costs 1.52 ms a frame on the M5 and 1.34 ms on the M3 Pro. A version that takes 0.93 ms on either and looks the same exists and is measured, but only in an offline test. Put it into the game's renderer.
 
-**Where it stands.** Steps 1 and 2 need nothing but this repository and `build/identityv-graphics/`, which the Pro already has. Step 3 needs the user's approval. Step 4 needs the other Mac.
+**Status.** Steps 1 to 4 were done on the MacBook Pro on 2026-12-22, with Zig 0.17.1 installed there for the benchmark. NNAO went from 1.36 to 0.91 ms in the benchmark's `post` pass ([measurement](../tests/idvbench/README.md#faster-nnao-on-the-m3-pro)).
+
+**Where it stood.** Steps 1 and 2 need nothing but this repository and `build/identityv-graphics/`, which the Pro already has. Step 3 needs the user's approval. Step 4 needs the other Mac.
 
 | | MacBook Pro, M3 Pro | MacBook Air, M5 |
 |---|---|---|
@@ -23,7 +25,7 @@ Four lines must match the table in [tests/nnao/README.md](../tests/nnao/README.m
 
 ## Step 2 · Port it
 
-The new passes are in [tests/nnao/FastOcclusion.metal](../tests/nnao/FastOcclusion.metal). All under `scripts/identityv/render/`:
+The new passes were in `tests/nnao/FastOcclusion.metal` and are now in [Live.metal](../scripts/identityv/render/Live.metal). All under `scripts/identityv/render/`:
 
 1. **`embed.py`**: for `ao`, also write the weights as `constant half4 idv_ao_half[1314]`. `tests/nnao/weights.py` shows the format.
 2. **`Live.metal`**: replace `idv_geometry`, `idv_occlusion` and `idv_nnao` with the four new passes and their helpers. Keep `idvPosition`, `idvDerivative` and `idvCamera`. **Name the last pass `idv_nnao`**, not `idv_fast_nnao`: `SsaoMatch.hpp` line 28 builds the blending pipeline by that name and `build.sh` looks for it in the DLL.

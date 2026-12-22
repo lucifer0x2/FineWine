@@ -1,5 +1,6 @@
 import Foundation
-// nnao SHADERS LIVE_WEIGHTS HALF_WEIGHTS TESTS [--time]: accuracy of the shipped and the faster NNAO, and their GPU time.
+// nnao SHADERS LIVE_WEIGHTS TESTS [--time]: accuracy of the shipped and the faster NNAO, and their GPU time.
+// The faster one is in Live.metal, the shipped one it replaced in Shipped.metal.
 let a = CommandLine.arguments, timing = a.contains("--time")
 func text(_ path: String) -> String {
     try! String(contentsOfFile: path, encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false)
@@ -16,23 +17,23 @@ struct present_data { float4 position [[position]]; float2 uv [[user(coord)]]; }
 }
 
 """
-let files = [a[1]+"/SSAO.metal", a[2], a[1]+"/Anime.metal", a[1]+"/Occlusion.metal", a[1]+"/Live.metal", a[3], a[4]+"/FastOcclusion.metal", a[4]+"/Reference.metal"]
+let files = [a[1]+"/SSAO.metal", a[2], a[1]+"/Anime.metal", a[1]+"/Occlusion.metal", a[1]+"/Live.metal", a[3]+"/Shipped.metal", a[3]+"/Reference.metal"]
 let shaders = Shaders(library: try! device.makeLibrary(source: start + files.map(text).joined(separator: "\n"), options: nil))
 
 let color = texture(.bgra8Unorm), result = texture(.r32Float, shared: true)
 let normals = texture(.rgba16Float), map = texture(.r16Float)
 let reference = texture(.r32Float, 1, 1), small = texture(.rgba16Float, (width+1)/2, (height+1)/2), packed = texture(.rgba16Float)
-let geometry = shaders.state("idv_geometry", .rgba16Float), occlusion = shaders.state("idv_occlusion", .r16Float)
+let geometry = shaders.state("shipped_geometry", .rgba16Float), occlusion = shaders.state("shipped_occlusion", .r16Float)
 let fastReference = shaders.state("idv_fast_reference", .r32Float), fastGeometry = shaders.state("idv_fast_geometry", .rgba16Float)
 let fastOcclusion = shaders.state("idv_fast_occlusion", .rgba16Float)
-let shade = ["idv_nnao", "idv_fast_nnao"].map { (blend: shaders.state($0, .bgra8Unorm, multiply: true), factor: shaders.state($0, .r32Float)) }
+let shade = ["shipped_nnao", "idv_nnao"].map { (blend: shaders.state($0, .bgra8Unorm, multiply: true), factor: shaders.state($0, .r32Float)) }
 let truth = shaders.state("reference_nnao", .r32Float)
 
 let names = ["shipped", "faster"]
 var times: [[Double]] = [[], []]
 print("mean difference from the average of all sixteen phases, 0-255 scale")
 for frame in [60, 240, 420, 540] {
-    let depth = depthTexture("\(a[4])/frames/\(frame).depth")
+    let depth = depthTexture("\(a[3])/frames/\(frame).depth")
     let before = [[Pass(state: geometry, target: normals, sources: [depth]), Pass(state: occlusion, target: map, sources: [normals])],
                   [Pass(state: fastReference, target: reference, sources: [depth]),
                    Pass(state: fastGeometry, target: small, sources: [depth, reference]),
