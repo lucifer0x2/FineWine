@@ -9,6 +9,7 @@ Run from the root of the local FineWine fork.
 ```sh
 python3 -I -B tests/check-local-fork.py
 python3 -I -B tests/check-identityv-build.py
+python3 -I -B tests/check-identityv-render.py
 /bin/bash scripts/build-finewine.sh identityv check
 ```
 
@@ -24,6 +25,23 @@ Review the sources in [inputs.py](inputs.py) before granting approval. Only afte
 ```
 
 The general-purpose `all` and `runtime` targets use a different dependency set. Keep them separate from Identity V.
+
+## Optional DXMT renderer for Identity V
+
+The [render build](render/build.sh) uses this fork alone. The standard runtime build and the FineWine application stay independent of this profile. Set `base` to a completed, trusted `build/idv.XXXXXXXX` directory with its compile log, DXMT source, private tools and verified runtime. The script copies DXMT to a fresh `build/idv-render.XXXXXXXX` directory, applies the local patches and compiles offline. It replaces only the ARM64X D3D11 DLL in a private copy, updates the manifest and checks the resulting runtime.
+
+For `--graphics` and `--timing`, place the two reviewed Anime4K GLSL files and `nnao_extras.zip` under `build/identityv-graphics/`. The [importer](render/prepare.py) lists the exact filenames and SHA-256 pins. Only an explicit `--prepare` on the importer can acquire missing inputs. Review sources and obtain approval before acquisition. The runtime builder never downloads inputs. It imports numbers from verified data and embeds them in the Metal library. The Anime4K MIT notice is in `Runtime/share/finewine/Anime4K.txt`. The NNAO extras have no confirmed redistribution license. Keep weights, private builds and the packaged app local.
+
+```sh
+bash scripts/identityv/render/build.sh "$base" --graphics
+# Set runtime to the printed absolute path. Stage a first build without overwriting another one.
+staged=build/identityv-graphics/Runtime
+test ! -e "$staged" && test ! -L "$staged" && cp -cR "${runtime:?Set the printed Runtime path}" "$staged"
+```
+
+The IdentityV launcher packages this staged copy or an explicit `IDV_GRAPHICS_RUNTIME`. It selects `IDV_NATIVE_RENDER=v4` and owns the request in the 16-byte `C:\idv-render-v4.bin` file. [ComparisonControl](render/Comparison.hpp) reads it and reports the effective settings. A missing control leaves the effects off. SUPER and Detail operate on the finished picture. Anime4K requires compatible 2× spatial scaling. SSAO and NNAO share [game-specific depth matching](render/SsaoMatch.hpp) and skip unmatched frames. Test new games separately.
+
+Omit the option for the original v1 presenter. The `--depth`, `--super`, `--flow`, `--ssao` and `--timing` builds are separate diagnostic or comparison profiles. Only `--graphics` produces the graphics-detail-v2 runtime for the main launcher. Test with the launcher's disposable graphics guest before deploying a new candidate.
 
 ## Input and build boundaries
 

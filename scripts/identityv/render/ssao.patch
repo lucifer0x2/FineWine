@@ -1,0 +1,79 @@
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -1298,1 +1298,13 @@
++  void ApplyIdvContact() {
++    if (!device->depthTrace.contact || GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
++    IMTLD3D11RasterizerState *rs = state_.Rasterizer.RasterizerState ?
++        state_.Rasterizer.RasterizerState : default_rasterizer_state;
++    device->depthTrace.afterDraw(device->GetDXMTDevice(), state_, state_.ShaderStages[PipelineStage::Pixel],
++      rs->IsScissorEnabled(), [&](auto color, auto view, auto depth, auto pipeline, auto request) {
++        InvalidateCurrentPass(true);
++        EmitOP([color, view, depth, pipeline, request](ArgumentEncodingContext &ctx) mutable {
++          ctx.ssao(color, view, depth, pipeline, request);
++        });
++      });
++  }
+   void
+@@ -1329,1 +1341,2 @@
++    ApplyIdvContact();
+   }
+@@ -1371,1 +1384,2 @@
++    ApplyIdvContact();
+   }
+@@ -1408,1 +1422,2 @@
++    ApplyIdvContact();
+   }
+@@ -1459,1 +1474,2 @@
++    ApplyIdvContact();
+   }
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -886,1 +886,2 @@
++    auto contact = device_->depthTrace.applied & ~255u;
+     if (device_->depthTrace.enabled) {
+@@ -898,2 +899,2 @@
+-        this, vsync_duration, backbuffer = backbuffer_->texture(),
++        this, contact, vsync_duration, backbuffer = backbuffer_->texture(),
+         sync_state = SyncFrame(++presentation_count_),
+@@ -910,2 +911,2 @@
+-        state.metadata.native_level |= 128;
++        state.metadata.native_level |= 128 | contact;
+         ctx.present(upscaled, presenter, vsync_duration, state.metadata);
+@@ -918,2 +919,2 @@
+-        this, vsync_duration, state = presenter->synchronizeLayerProperties(),
++        this, contact, vsync_duration, state = presenter->synchronizeLayerProperties(),
+         sync_state = SyncFrame(++presentation_count_),
+@@ -922,1 +923,2 @@
++        state.metadata.native_level |= contact;
+         ctx.present(backbuffer, presenter, vsync_duration, state.metadata);
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -117,1 +117,2 @@
++  Ssao,
+   SpatialUpscale,
+@@ -668,1 +669,3 @@
++  void ssao(Rc<Texture> &target, uint64_t view, Rc<Texture> &depth,
++            WMT::RenderPipelineState pipeline, uint32_t request);
+   void present(Rc<Texture> &texture, Rc<Presenter> &presenter, double after, DXMTPresentMetadata metadata);
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -32,1 +32,2 @@
++#include "SsaoPass.hpp"
+ ArgumentEncodingContext::ArgumentEncodingContext(CommandQueue &queue, WMT::Device device, InternalCommandLibrary &lib) :
+@@ -1163,1 +1164,7 @@
++    case EncoderType::Ssao: {
++      auto data = static_cast<SsaoData *>(current);
++      encodeSsao(cmdbuf, *data, fence_pool_);
++      data->~SsaoData();
++      break;
++    }
+     case EncoderType::SpatialUpscale: {
+@@ -1282,1 +1289,3 @@
++  if (former->type == EncoderType::Ssao || latter->type == EncoderType::Ssao)
++    return DXMT_ENCODER_LIST_OP_SYNCHRONIZE;
+   if (former->type == EncoderType::SignalEvent)
+--- a/src/dxmt/dxmt_command.metal
++++ b/src/dxmt/dxmt_command.metal
+@@ -311,1 +311,2 @@
++#include "SSAO.metal"
+ #include "Comparison.metal"

@@ -1,0 +1,65 @@
+--- a/src/dxmt/dxmt_texture.hpp
++++ b/src/dxmt/dxmt_texture.hpp
+@@ -178,2 +178,4 @@
+ public:
++  static inline std::atomic_uint64_t idvNextSerial{0};
++  const uint64_t idvSerial = ++idvNextSerial;
+   void incRef();
+--- a/src/d3d11/d3d11_device.hpp
++++ b/src/d3d11/d3d11_device.hpp
+@@ -8,2 +8,3 @@
+ #include "dxmt_device.hpp"
++#include "DepthTrace.hpp"
+ #include "dxmt_format.hpp"
+@@ -67,2 +68,3 @@
+   d3d11_device_mutex mutex;
++  DepthTrace depthTrace;
+ };
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -2903,2 +2903,4 @@
+       state_.OutputMerger.DSVLeftOut = static_cast<D3D11DepthStencilView *>(pLeftOut);
++      if (device->depthTrace.enabled && GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
++        device->depthTrace.bind();
+     }
+@@ -4419,2 +4421,4 @@
+     InvalidateCurrentPass();
++    if (device->depthTrace.enabled && (ClearFlags & D3D11_CLEAR_DEPTH) && GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
++      device->depthTrace.clear(pDepthStencilView, Depth);
+     auto &props = pDepthStencilView->description();
+@@ -4991,2 +4995,4 @@
++    if (device->depthTrace.enabled && GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
++      device->depthTrace.draw(state_, default_depth_stencil_state, state_.ShaderStages[PipelineStage::Pixel]);
+     return status;
+   }
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -526,1 +526,2 @@
++    if (device->depthTrace.enabled) device->depthTrace.deferred();
+     ResetEncodingContextState();
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -500,2 +500,6 @@
++    if (device_->depthTrace.enabled) {
++      std::lock_guard<d3d11_device_mutex> guard(device_->mutex);
++      device_->depthTrace.reset();
++    }
+     backbuffer_ = nullptr;
+     if (desc_.Width == 0 || desc_.Height == 0) {
+@@ -857,2 +861,3 @@
+     if (hr == DXGI_STATUS_OCCLUDED) {
++      if (device_->depthTrace.enabled) device_->depthTrace.reset();
+       // flush commands without presenting
+@@ -879,3 +884,12 @@
+       upscaling = metalfx_scaler.ptr() != nullptr && upscaled_backbuffer_.ptr() != nullptr;
+     }
++    if (device_->depthTrace.enabled) {
++      auto input = backbuffer_->texture();
++      auto output = input;
++      if constexpr (EnableMetalFX) {
++        if (upscaling) output = upscaled_backbuffer_->texture();
++      }
++      device_->depthTrace.present(input->idvSerial, input->width(), input->height(),
++                                 output->width(), output->height(), upscaling);
++    }
+     if constexpr (EnableMetalFX) {
