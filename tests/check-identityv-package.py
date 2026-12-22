@@ -1,4 +1,4 @@
-"""Staging of an external occlusion package, with made-up data in temporary folders. No Wine, no GPU."""
+"""Staging of external occlusion and picture packages, with made-up data in temporary folders. No Wine, no GPU."""
 import copy
 import hashlib
 import importlib.util
@@ -32,16 +32,34 @@ MANIFEST = {
          "buffers": [{"index": 1, "name": "state"}], "textures": [{"index": 0, "name": "depth"}, {"index": 1, "name": "factor"}]},
     ],
 }
+PICTURE = {k: v for k, v in MANIFEST.items() if k not in ("glow", "passes", "textures")} | {
+    "format": 2, "kind": "picture", "version": "0.2", "textures": [], "halvings": 60, "strength": {"light": 0.75, "color": 0.5},
+    "numbers": [{"name": "a", "value": 0.25}, {"name": "b", "value": -3}],
+    "draw": {"buffers": [{"index": 1, "name": "x"}, {"index": 3, "name": "numbers"}], "textures": [{"index": 0, "name": "depth"}]},
+    "passes": [
+        {"function": "colors", "size": "grid", "scale": 0, "block": [8, 8], "layers": 1, "threads": [8, 8, 1],
+         "buffers": [{"index": 1, "name": "x"}, {"index": 2, "name": "numbers"}], "textures": [{"index": 0, "name": "color"}]},
+        MANIFEST["passes"][1],
+    ],
+}
 SYSTEM = (26, 5)
+OCCLUSION = package.place("occlusion")
 # Reads an index with the header that the renderer compiles, and prints what it understood.
 PROBE = """
+#include "EffectControl.hpp"
 #include "PackageIndex.hpp"
 #include <cstdio>
-int main() {
+int main(int count, char **arguments) {
   dxmt::PackageIndex i; std::vector<char> code, weights;
-  if (!i.locate()) { puts("not set"); return 0; }
+  if (count > 1) { puts(dxmt::EffectSettings::parse(arguments[1]).describe().c_str()); return 0; }
+  if (!i.locate(L"DXMT_IDV_OCCLUSION")) { puts("not set"); return 0; }
   auto reason = i.read(code, weights);
   if (!reason.empty()) { puts(reason.c_str()); return 0; }
+  if (i.header.kind) {
+    printf("picture %s %zu %u %g %g %g | %zu %g | %u %u %u %u | %u\\n", i.header.version, i.passes.size(), i.passes[0].texture[0].id, i.header.halvings, i.header.light, i.header.color,
+           i.numbers.size(), i.numbers[1], i.header.drawBuffers, i.header.drawBuffer[1].slot, i.header.drawBuffer[1].id, i.header.drawTextures, i.passes[0].buffer[1].id);
+    return 0;
+  }
   auto g = i.layout(1512, 949), small = i.layout(100, 100), odd = i.layout(3024, 1898);
   printf("ok %s %zu %zu %u %u %d %d %g | %u | %u %u %g | %s %d %u %llu\\n", i.header.version, i.passes.size(), i.buffers.size(),
          g.columns, g.rows, g.left, g.top, g.cell, small.columns, odd.columns, odd.rows, odd.cell,
@@ -58,7 +76,7 @@ WINDOWS = """
 using DWORD = uint32_t; using HANDLE = FILE *;
 union LARGE_INTEGER { long long QuadPart; };
 #define INVALID_HANDLE_VALUE ((HANDLE)nullptr)
-enum { GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL };
+enum { GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_SHARE_DELETE, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL };
 inline DWORD GetEnvironmentVariableW(const wchar_t *, wchar_t *out, DWORD size) {
   auto v = getenv("DXMT_IDV_OCCLUSION"); if (!v) return 0;
   std::string s = v; if (s.size() >= size) return DWORD(s.size()+1);
@@ -95,7 +113,7 @@ class Staging(unittest.TestCase):
         self.source, self.runtime = root / "package", root / "Runtime"
         self.source.mkdir()
         self.runtime.mkdir()
-        self.original = {"id": "example", "environment": {"DXMT_IDV_DEPTH": "flow"}, "graphics": {"dxmt": {"occlusionPackage": "v1"}}}
+        self.original = {"id": "example", "environment": {"DXMT_IDV_DEPTH": "flow"}, "graphics": {"dxmt": {"externalPackages": "v2"}}}
         (self.runtime / "runtime.json").write_text(json.dumps(self.original))
         self.write(MANIFEST)
 
@@ -111,18 +129,19 @@ class Staging(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, words):
             package.stage(self.source, self.runtime, system=options.pop("system", SYSTEM), **options)
         self.assertEqual(self.data(), self.original)
-        self.assertFalse((self.runtime / package.PLACE).exists())
+        self.assertFalse((self.runtime / OCCLUSION).exists())
 
-    def probe(self):
-        return subprocess.run([Path(self.tools.name) / "probe"], env={"DXMT_IDV_OCCLUSION": str(self.runtime / package.PLACE)},
+    def probe(self, kind="occlusion"):
+        return subprocess.run([Path(self.tools.name) / "probe"], env={"DXMT_IDV_OCCLUSION": str(self.runtime / package.place(kind))},
                               capture_output=True, text=True, check=True).stdout.strip()
 
     def test_stage_and_remove(self):
-        self.assertEqual(package.stage(self.source, self.runtime, system=SYSTEM), "0.0.1")
-        place = self.runtime / package.PLACE
+        self.assertEqual(package.stage(self.source, self.runtime, system=SYSTEM), ("occlusion", "0.0.1"))
+        place = self.runtime / OCCLUSION
         self.assertEqual({p.name for p in place.iterdir()}, {"index.bin", *FILES})
-        self.assertEqual(self.data()["environment"], {"DXMT_IDV_DEPTH": "flow", "DXMT_IDV_OCCLUSION": "${root}/share/finewine/idv-occlusion"})
-        self.assertEqual(package.stage(self.source, self.runtime, system=SYSTEM), "0.0.1")  # Again over itself.
+        self.assertEqual(self.data()["environment"], {"DXMT_IDV_DEPTH": "flow", "DXMT_IDV_OCCLUSION": "${root}/share/finewine/idv-occlusion",
+                                                      "DXMT_IDV_CONTROL": "${prefix}/drive_c/idv-effects.txt"})
+        self.assertEqual(package.stage(self.source, self.runtime, system=SYSTEM), ("occlusion", "0.0.1"))  # Again over itself.
         self.assertEqual([p.name for p in place.parent.iterdir()], [place.name])
         package.remove(self.runtime)
         self.assertEqual(self.data(), self.original)
@@ -132,6 +151,27 @@ class Staging(unittest.TestCase):
     def test_renderer_reads_the_same_numbers(self):
         package.stage(self.source, self.runtime, system=SYSTEM)
         self.assertEqual(self.probe(), "ok 0.0.1 3 2 376 232 4 10 4 | 0 | 376 232 8 | second -5 2 1555456")
+
+    def test_picture_beside_occlusion(self):
+        package.stage(self.source, self.runtime, system=SYSTEM)
+        self.write(PICTURE)
+        self.assertEqual(package.stage(self.source, self.runtime, system=SYSTEM), ("picture", "0.2"))
+        self.assertEqual(self.data()["environment"]["DXMT_IDV_PICTURE"], "${root}/share/finewine/idv-picture")
+        self.assertEqual(self.probe("picture"), "picture 0.2 2 2 60 0.75 0.5 | 2 -3 | 2 3 3 1 | 3")
+        package.remove(self.runtime, ["occlusion"])
+        self.assertEqual(self.probe(), "no index")
+        self.assertIn("DXMT_IDV_CONTROL", self.data()["environment"])
+        package.remove(self.runtime, ["picture"])
+        self.assertEqual(self.data(), self.original)
+
+    def test_settings_file(self):
+        def read(text):
+            return subprocess.run([Path(self.tools.name) / "probe", text], capture_output=True, text=True, check=True).stdout.strip()
+        default = "picture=on light=default color=default split=off occlusion=package"
+        for text in ("", "nonsense", "light = 101", "light = -5", "light = 8x", "picture = maybe", "# picture = off", "light =", "= 5", "color == 5", "\\0\\1"):
+            self.assertEqual(read(text), default, text)
+        self.assertEqual(read("picture=off\r\n light = 60 # less\n\ncolor=0\nsplit = on\nocclusion = nnao\nlight = 700"),
+                         "picture=off light=60% color=0% split=on occlusion=nnao")
 
     def test_damaged_files_are_refused(self):
         for name in FILES:
@@ -148,8 +188,8 @@ class Staging(unittest.TestCase):
         self.refused("cannot be read")
 
     def test_odd_manifests_are_refused(self):
-        def change(path, value):
-            m = copy.deepcopy(MANIFEST)
+        def change(path, value, start=MANIFEST):
+            m = copy.deepcopy(start)
             at = m
             for key in path[:-1]:
                 at = at[key]
@@ -169,11 +209,19 @@ class Staging(unittest.TestCase):
             with self.subTest(path=path, value=value):
                 self.write(change(path, value))
                 self.refused(words)
+        for path, value, words in (
+                (["kind"], "film", "format"), (["halvings"], -1, "history"), (["strength", "light"], 1.5, "strength"), (["numbers", 0, "value"], "1", "number"),
+                (["numbers"], [{"name": "a", "value": 0}]*65, "too many"), (["draw", "buffers", 0, "name"], "y", "unknown"), (["draw", "buffers", 0, "index"], 0, "Buffers"),
+                (["draw", "textures", 0, "name"], "color", "unknown"), (["passes", 0, "textures", 0, "name"], "factor", "unknown"),
+                (["textures"], MANIFEST["textures"], "factor map"), (["buffers", 0, "name"], "numbers", "buffer list")):
+            with self.subTest(path=path, value=value):
+                self.write(change(path, value, PICTURE))
+                self.refused(words)
 
     def test_private_needs_a_word(self):
         self.write({**MANIFEST, "use": "private"})
         self.refused("--private")
-        self.assertEqual(package.stage(self.source, self.runtime, private=True, system=SYSTEM), "0.0.1")
+        self.assertEqual(package.stage(self.source, self.runtime, private=True, system=SYSTEM), ("occlusion", "0.0.1"))
 
     def test_only_a_fitting_private_runtime(self):
         self.refused("needs macOS", system=(15, 7))
@@ -187,12 +235,12 @@ class Staging(unittest.TestCase):
         self.refused("cannot take a package")
 
     def test_renderer_refuses_damage_after_staging(self):
-        place = self.runtime / package.PLACE
+        place = self.runtime / OCCLUSION
         self.assertEqual(self.probe(), "no index")
         package.stage(self.source, self.runtime, system=SYSTEM)
         good = {p.name: p.read_bytes() for p in place.iterdir()}
         for name, reason in (("index.bin", "damaged|unknown format|wrong size"), ("passes.metallib", "library is missing or damaged"), ("weights.bin", "weights are missing or damaged")):
-            for at in (0, 40, 100, len(good[name])-1):
+            for at in (0, 44, 100, len(good[name])-1):
                 data = bytearray(good[name])
                 data[at] ^= 4
                 (place / name).write_bytes(data)
@@ -204,12 +252,12 @@ class Staging(unittest.TestCase):
 
     def test_renderer_checks_numbers_itself(self):
         """An index with a right sum but wrong numbers, as only a broken stager would write it."""
-        place = self.runtime / package.PLACE
+        place = self.runtime / OCCLUSION
         package.stage(self.source, self.runtime, system=SYSTEM)
         good = (place / "index.bin").read_bytes()[:-8]
-        first = 88 + 2*16  # Header and two buffers.
-        for at, value in ((8+16, 0), (8+16+4, 40), (56, 0), (64, 0), (68, 8), (88+4, 9), (88+16+12, 0), (88+16+8, 99),
-                          (first+32, 3), (first+40, 0), (first+52, 4096), (first+64, 9), (first+100, 7), (first+104, 0), (first+108, 3),
+        first = 168 + 2*16  # Header and two buffers.
+        for at, value in ((24, 2), (28, 0), (32, 40), (36, 65), (64, 0), (72, 0), (76, 8), (100, 0x7fc00000), (96, 0xff800000), (108, 5), (144, 3), (152, 2), (168+4, 9), (168+16+12, 0), (168+16+8, 99),
+                          (first+32, 3), (first+40, 0), (first+52, 4096), (first+64, 9), (first+100, 7), (first+104, 0), (first+108, 4),
                           (first+152, 3), (first+160, 2)):
             with self.subTest(at=at):
                 raw = bytearray(good)

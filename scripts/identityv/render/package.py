@@ -1,7 +1,9 @@
-"""Stage an optional external occlusion package into one private runtime, or take it out again.
+"""Stage optional external packages into one private runtime, or take them out again.
 
-package.py PACKAGE RUNTIME [--private]   check the folder and copy it with a flat index
-package.py --remove RUNTIME              back to NNAO
+package.py PACKAGE RUNTIME [--private]          check the folder and copy it with a flat index
+package.py --remove RUNTIME [occlusion|picture] without a name both
+
+An occlusion package replaces NNAO, a picture package changes the picture before the interface is drawn.
 
 Reads local files only. Nothing here belongs in source control.
 """
@@ -16,14 +18,25 @@ import struct
 import sys
 import tempfile
 
-PLACE = Path("share/finewine/idv-occlusion")
-VARIABLE = "DXMT_IDV_OCCLUSION"  # The launcher passes DXMT_ entries on and fills in the root.
+KINDS = ("occlusion", "picture")
+SHARE = Path("share/finewine")
+# The launcher passes DXMT_ entries on and fills in the root and the prefix. The settings file lies in the prefix,
+# because a file that changes inside the signed application would keep Wine from starting.
+CONTROL = "${prefix}/drive_c/idv-effects.txt"
 FILES = ("passes.metallib", "weights.bin")
 FORMATS = {"R16Float"}
 
 
 def refuse(reason):
     raise ValueError(reason)
+
+
+def place(kind):
+    return SHARE / f"idv-{kind}"
+
+
+def variable(kind):
+    return f"DXMT_IDV_{kind.upper()}"
 
 
 def number(value, low, high, what):
@@ -64,6 +77,12 @@ def pack_buffer(b):
     return struct.pack("<4I", 0, number(b["scale"], 0, 5, "A scale"), number(b["border"], 0, 16, "A border"), number(b["stride"], 1, 1024, "A stride"))
 
 
+def real(value, low, high, what):
+    if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+        refuse(f"{what} is out of range")
+    return value
+
+
 def pack_pass(p, buffers, textures):
     if not re.fullmatch(r"[A-Za-z0-9_]{1,31}", p["function"]):
         refuse("A function has an odd name")
@@ -83,37 +102,48 @@ def pack_pass(p, buffers, textures):
 
 
 def index(manifest, files):
-    """The flat form of a checked manifest. PackageIndex.hpp has the layout."""
-    if manifest["format"] != 1:
+    """The flat form of a checked manifest and its kind. PackageIndex.hpp has the layout."""
+    picture = manifest["format"] == 2
+    if manifest["format"] != 1 and not (picture and manifest.get("kind") == "picture"):
         refuse("Unknown package format")
     names = [b["name"] for b in manifest["buffers"]]
-    if not 1 <= len(names) <= 32 or len(set(names)) != len(names) or "weights" in names:
+    if not 1 <= len(names) <= 32 or len(set(names)) != len(names) or {"weights", "numbers"} & set(names):
         refuse("The buffer list is odd")
-    maps = manifest["textures"]
-    if len(maps) != 1 or maps[0]["name"] != "factor" or maps[0]["format"] not in FORMATS:
-        refuse("Expected one factor map in a known format")
+    maps = [(t["name"], t["format"] in FORMATS) for t in manifest["textures"]]
+    if maps != ([] if picture else [("factor", True)]):
+        refuse("Expected one factor map in a known format, or none for a picture")
     if not 1 <= len(manifest["passes"]) <= 64:
         refuse("The pass list is odd")
     version = manifest["version"]
     if not re.fullmatch(r"[0-9]+(\.[0-9]+)*", version) or len(version) > 15:
         refuse("The version is odd")
-    buffers = {n: i for i, n in enumerate([*names, "weights"])}
-    textures = {"depth": 0, "factor": 1}
+    buffers = {n: i for i, n in enumerate([*names, "weights", "numbers"])}
+    textures = {"depth": 0, "color": 2} if picture else {"depth": 0, "factor": 1}
     grid = manifest["grid"]
-    raw = struct.pack("<4sI16s4I", b"IDVO", 1, version.encode(), len(manifest["passes"]), len(names), len(files[FILES[0]]), len(files[FILES[1]]))
+    if picture:
+        numbers = [real(n["value"], -1e6, 1e6, "A number") for n in manifest["numbers"]]
+        extra = [real(manifest["halvings"], 0, 1e4, "The history"), *(real(manifest["strength"][k], 0, 1, "A strength") for k in ("light", "color"))]
+        draw, glow = manifest["draw"], [0, 1]
+    else:
+        numbers, extra, draw, glow = [], [0, 0, 0], {"buffers": [], "textures": [{"index": 0, "name": "factor"}]}, manifest["glow"]
+    if len(numbers) > 64:
+        refuse("The numbers are too many")
+    raw = struct.pack("<4sI16s6I", b"IDVO", 2, version.encode(), int(picture), len(manifest["passes"]), len(names), len(numbers), *(len(files[f]) for f in FILES))
     raw += struct.pack("<2Q", *(checksum(files[f]) for f in FILES))
     raw += struct.pack("<4I", number(grid["cellNumerator"], 1, 1 << 16, "The cell"), number(grid["cellDenominator"], 1, 1 << 16, "The cell"),
                        number(grid["multiple"], 1, 64, "The grid"), number(grid["minimum"], 32, 4096, "The grid"))
-    raw += struct.pack("<4f", *rising(manifest["fade"], 1e6, "The fade"), *rising(manifest["glow"], 1, "The glow"))
+    raw += struct.pack("<4f", *rising(manifest["fade"], 1e6, "The fade"), *rising(glow, 1, "The glow")) + struct.pack("<3f", *extra)
+    raw += slots(draw["buffers"], buffers, 4, 1, "Buffers") + slots(draw["textures"], {"depth": 0} if picture else textures, 2, 0, "Textures") + bytes(4)
     raw += b"".join(map(pack_buffer, manifest["buffers"])) + b"".join(pack_pass(p, buffers, textures) for p in manifest["passes"])
-    return raw + struct.pack("<Q", checksum(raw))
+    raw += struct.pack(f"<{len(numbers)}f", *numbers)
+    return raw + struct.pack("<Q", checksum(raw)), KINDS[picture]
 
 
 def load(package, private, system):
     """Read the package and check everything that can be checked without a GPU."""
     try:
         manifest = json.loads((package / "manifest.json").read_text())
-        if type(manifest["format"]) is not int or manifest["format"] != 1:
+        if type(manifest["format"]) is not int or manifest["format"] not in (1, 2):
             refuse("Unknown package format")
         need = tuple(int(x) for x in manifest["macos"].split("."))
         if need > system:
@@ -132,7 +162,8 @@ def load(package, private, system):
                 refuse(f"{name} has a wrong SHA-256")
         if not files[FILES[0]] or len(files[FILES[0]]) > 1 << 24 or not files[FILES[1]] or len(files[FILES[1]]) > 1 << 26:
             refuse("A file has an odd size")
-        return index(manifest, files), files, manifest["version"]
+        raw, kind = index(manifest, files)
+        return raw, files, manifest["version"], kind
     except (OSError, KeyError, TypeError, AttributeError, UnicodeError, json.JSONDecodeError, struct.error) as error:
         raise ValueError(f"The package cannot be read: {error!r}") from error
 
@@ -145,7 +176,7 @@ def runtime_manifest(runtime):
     if any(p.suffix == ".app" for p in runtime.resolve().parents):
         refuse("Refusing to change an application. Stage into a runtime below build")
     data = json.loads(path.read_text())
-    if data.get("graphics", {}).get("dxmt", {}).get("occlusionPackage") != "v1":
+    if data.get("graphics", {}).get("dxmt", {}).get("externalPackages") != "v2":
         refuse("This runtime cannot take a package. Build it with --graphics")
     return path, data
 
@@ -158,39 +189,46 @@ def save(path, data):
 
 def stage(package, runtime, private=False, system=None):
     system = system or tuple(int(x) for x in platform.mac_ver()[0].split("."))
-    raw, files, version = load(package, private, system)
+    raw, files, version, kind = load(package, private, system)
     path, data = runtime_manifest(runtime)
-    place = runtime / PLACE
-    place.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=place.parent, prefix=".occlusion.") as work:
+    folder = runtime / place(kind)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder.parent, prefix=".package.") as work:
         fresh = Path(work) / "new"
         fresh.mkdir()
         for name, content in {"index.bin": raw, **files}.items():
             (fresh / name).write_bytes(content)
-        if place.exists():
-            place.rename(Path(work) / "old")
-        fresh.rename(place)
-    data.setdefault("environment", {})[VARIABLE] = "${root}/" + PLACE.as_posix()
+        if folder.exists():
+            folder.rename(Path(work) / "old")
+        fresh.rename(folder)
+    environment = data.setdefault("environment", {})
+    environment[variable(kind)] = "${root}/" + place(kind).as_posix()
+    environment["DXMT_IDV_CONTROL"] = CONTROL
     save(path, data)
-    return version
+    return kind, version
 
 
-def remove(runtime):
+def remove(runtime, kinds=KINDS):
     path, data = runtime_manifest(runtime)
-    data.get("environment", {}).pop(VARIABLE, None)
+    environment = data.get("environment", {})
+    for kind in kinds:
+        environment.pop(variable(kind), None)
+    if not any(variable(kind) in environment for kind in KINDS):
+        environment.pop("DXMT_IDV_CONTROL", None)
     save(path, data)
-    if (runtime / PLACE).exists():
-        shutil.rmtree(runtime / PLACE)
+    for kind in kinds:
+        if (runtime / place(kind)).exists():
+            shutil.rmtree(runtime / place(kind))
 
 
 def main(arguments):
     try:
-        if len(arguments) == 2 and arguments[0] == "--remove":
-            remove(Path(arguments[1]))
-            print("Removed. The runtime uses NNAO.")
+        if len(arguments) in (2, 3) and arguments[0] == "--remove" and set(arguments[2:]) <= set(KINDS):
+            remove(Path(arguments[1]), arguments[2:] or KINDS)
+            print("Removed.")
         elif len(arguments) == 2 or len(arguments) == 3 and arguments[2] == "--private":
-            version = stage(Path(arguments[0]), Path(arguments[1]), len(arguments) == 3)
-            print(f"Staged occlusion package {version}. Keep this runtime private.")
+            kind, version = stage(Path(arguments[0]), Path(arguments[1]), len(arguments) == 3)
+            print(f"Staged {kind} package {version}. Keep this runtime private.")
         else:
             sys.exit(__doc__)
     except ValueError as error:
