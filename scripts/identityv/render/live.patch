@@ -15,26 +15,32 @@
  struct DXMTPresentMetadata {
 --- a/src/dxmt/dxmt_context.hpp
 +++ b/src/dxmt/dxmt_context.hpp
-@@ -41,4 +41,5 @@
+@@ -36,4 +36,5 @@
+ #include "airconv_public.h"
+ #include <cassert>
++#include "Package.hpp"
+
+ #define DXMT_IMPLEMENT_ME __builtin_unreachable();
+@@ -41,4 +42,5 @@
 
  namespace dxmt {
 +#include "Live.hpp"
 
  constexpr size_t kCommandChunkCPUHeapSize = 0x400000;
-@@ -256,4 +257,5 @@
+@@ -256,4 +258,5 @@
 
  struct SpatialUpscaleData : EncoderData {
 +  uint32_t graphics = 0;
    WMT::Reference<WMT::Texture> backbuffer;
    WMT::Reference<WMT::Texture> upscaled;
-@@ -671,5 +673,5 @@
+@@ -671,5 +674,5 @@
    void present(Rc<Texture> &texture, Rc<Presenter> &presenter, double after, DXMTPresentMetadata metadata);
 
 -  void upscale(Rc<Texture> &texture, Rc<Texture> &upscaled, Rc<SpatialScaler> &scaler);
 +  void upscale(Rc<Texture> &texture, Rc<Texture> &upscaled, Rc<SpatialScaler> &scaler, uint32_t graphics = 0);
 
    void upscaleTemporal(
-@@ -839,4 +841,5 @@
+@@ -839,4 +842,5 @@
    // could die at start in newComputePipelineStateWithDescriptor on a garbage device.
    WMT::Device device_;
 +  LiveGraphics live_;

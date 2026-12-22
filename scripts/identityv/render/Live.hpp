@@ -6,6 +6,7 @@ class LiveGraphics {
   using Image = WMT::Reference<WMT::Texture>;
   State convolution, reference, geometry, occlusion, rgba, bgra;
   Image featureA, featureB, foreground, surface, packed;
+  OcclusionPackage package;
 
   static bool target(WMT::Device device, Image &image, unsigned w, unsigned h, WMTPixelFormat format) {
     if (image && image.width() == w && image.height() == h) return true;
@@ -58,10 +59,15 @@ class LiveGraphics {
 public:
   uint32_t encoded = 0;
 
+  // An external package replaces NNAO when there is one, see Package.hpp.
   // NNAO in four passes, see Live.metal. The first three read the depth and the last touches the
   // color, so each waits for the fences. Only the last updates them.
   template<class Data, class Fences>
   void shade(WMT::Device device, WMT::Library lib, WMT::CommandBuffer buffer, Data &data, Fences &fences) {
+    if (package.shade(device, buffer, data, fences)) {
+      encoded |= 1u << 20;
+      return;
+    }
     auto w = data.settings[2], h = data.settings[3];
     bool ready = state(device, lib, reference, "idv_fast_reference", WMTPixelFormatR32Float) &&
         state(device, lib, geometry, "idv_fast_geometry", WMTPixelFormatRGBA16Float) &&
