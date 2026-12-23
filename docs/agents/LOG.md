@@ -89,3 +89,9 @@ Dated entries at assignment, result, blocker and stop points. Newest last. Rules
 - Refuted: the frame latency. 2.4 frames are in flight on the Direct3D side, 2.5 native, and the GPU has no idle time.
 - Main cause of the slower pixel shaders, measured offscreen: divisions. airconv marks an operation as fast only if the shader declares refactoringAllowed, which Unity's shader model 4.0 output never does, so Metal's compiler rounds every division correctly with about 40 more instructions. A native shader compiled in safe mode costs the same as ours (3283 and 3331 instructions, 0.923 and 0.914 ms). In work: allow a reciprocal for divisions only, with a measured error.
 - Lost compression is worth about 0.34 ms per frame in CrossBench3D (one run without the unused PixelFormatView). Needless loads are worth nothing (11.37 against 11.35 ms without 102,058 of them). Heat did not falsify the native numbers.
+- Identity V with the candidate, in a clone of the app and its profile: starts and draws, five starts, no crash. It stops at the log-in dialog, which nobody but the owner may answer, so there are no numbers from the training room yet. From the title screen:
+  - The code buffer fills once in every start, 14 to 19 s after launch, 582,600 blocks, while the game loads (3 of 3). So a real game does fill 128 MB, and A3 is open again until it was measured during play.
+  - About 30 s after the start one frame takes 50 to 67 ms (4 of 5 starts), which fits wineserver's registry save. 0170 is worth finishing.
+  - The client limits itself to 60 FPS: its main thread waits about 80% of the time, the GPU needs 2.2 ms a frame.
+  - `wineboot -u` leaves the old `xtajit64.dll` in an existing prefix, while `xtajit.dll` and `ntdll.dll` are replaced. A new runtime would run with the old FEX in the owner's profile.
+  - Open: Apple's HUD log stops in 3 of 3 starts with the candidate and in 0 of 2 with "now".
