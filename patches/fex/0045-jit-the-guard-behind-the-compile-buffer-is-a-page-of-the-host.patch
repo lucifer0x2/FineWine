@@ -1,0 +1,122 @@
+JIT: the guard behind the compile buffer is a page of the host (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+A translation is first written into a temporary buffer whose size is a guess. The
+last 4 KB of it are never committed, and a write there means that the buffer is
+too small: FEX starts over with a larger one. The Mac's pages are 16 KB, and one
+of which a part is committed is writable as a whole. In three of four sizes the
+guard was in such a page. The translation ran over it and faulted behind the
+buffer, where FEX did not expect it, and the program ended.
+
+The guard is now 16 KB, and the buffer's size a multiple of that, so that the
+guard is a page of its own. It is never committed and costs only addresses.
+
+Test: tests/runtime/code-outgrow.c, numbers in 0044. With 0044 alone the fault was a
+write to the first address behind the buffer's 64 KB.
+
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index c8cee38..6bc19c0 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -926,14 +926,15 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+   DebugData->Subblocks.clear();
+ 
+   // Fairly excessive buffer range to make sure we don't overflow
+-  // One page baseline, plus SSANodeMultipler bytes, plus another page for guard page.
+-  const uint32_t DesiredBufferRange = AlignUp(FEXCore::Utils::FEX_PAGE_SIZE * 2 + SSACount * SSANodeMultiplier, FEXCore::Utils::FEX_PAGE_SIZE);
++  // One page baseline, plus SSANodeMultipler bytes, plus the guard. FineWine: in whole pages of the host, so that the guard is one.
++  constexpr uint32_t GuardSize = Utils::PooledAllocatorVirtualWithGuard::GUARD_SIZE;
++  const uint32_t DesiredBufferRange = AlignUp(FEXCore::Utils::FEX_PAGE_SIZE + GuardSize + SSACount * SSANodeMultiplier, GuardSize);
+ 
+   // JIT output is first written to a temporary buffer and later relocated to the CodeBuffer.
+   // This minimizes lock contention of CodeBufferWriteMutex.
+   auto TempCodeBufferInfo = TempCodeBufferAllocator.ReownOrClaimBufferWithSize(DesiredBufferRange);
+   auto TempCodeBuffer = TempCodeBufferInfo.Ptr;
+-  const uint32_t UsableBufferRange = TempCodeBufferInfo.Size - FEXCore::Utils::FEX_PAGE_SIZE;
++  const uint32_t UsableBufferRange = TempCodeBufferInfo.Size - GuardSize;
+ 
+   SetBuffer(TempCodeBuffer, UsableBufferRange);
+ 
+diff --git a/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h b/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
+index 6fcdeab..5c5c841 100644
+--- a/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
++++ b/FEXCore/include/FEXCore/Utils/ThreadPoolAllocator.h
+@@ -415,10 +415,14 @@ private:
+ /**
+  * @brief Thread pool allocator that allocates and frees objects that uses mmap, with a guard page.
+  *
+- * The last page of the size provided has the guard.
++ * The last GUARD_SIZE bytes of the size provided are the guard. The size has to be a multiple of it.
+  */
+ class PooledAllocatorVirtualWithGuard final : public IntrusivePooledAllocator {
+ public:
++  // FineWine: a whole page of the host. On a host with 16K pages (Apple silicon) a guard of 4K shares its page with the end of
++  // the buffer and is as writable as that.
++  static constexpr size_t GUARD_SIZE = 0x4000;
++
+   PooledAllocatorVirtualWithGuard() = default;
+   PooledAllocatorVirtualWithGuard(const char* Name)
+     : Name {Name} {}
+@@ -428,20 +432,19 @@ public:
+   }
+ 
+ private:
+-  // FineWine: committed as it is used; the last page is left out of that, so it is the guard.
++  // FineWine: committed as it is used; the guard is left out of that.
+   void* Alloc(size_t Size) override {
+     Lazy = FEXCore::Allocator::VirtualIsLazy();
+     if (Lazy) {
+-      auto Ptr = FEXCore::Allocator::VirtualAllocLazy(Size, FEXCore::Utils::FEX_PAGE_SIZE);
++      auto Ptr = FEXCore::Allocator::VirtualAllocLazy(Size, GUARD_SIZE);
+       if (Name) {
+         FEXCore::Allocator::VirtualName(Name, Ptr, Size);
+       }
+       return Ptr;
+     }
+     auto Ptr = FEXCore::Allocator::VirtualAlloc(Size);
+-    uintptr_t LastPageAddr = AlignDown(reinterpret_cast<uintptr_t>(Ptr) + Size - 1, FEXCore::Utils::FEX_PAGE_SIZE);
+-    if (!FEXCore::Allocator::VirtualProtect(reinterpret_cast<void*>(LastPageAddr), FEXCore::Utils::FEX_PAGE_SIZE,
+-                                            FEXCore::Allocator::ProtectOptions::None)) {
++    uintptr_t GuardAddr = reinterpret_cast<uintptr_t>(Ptr) + Size - GUARD_SIZE;
++    if (!FEXCore::Allocator::VirtualProtect(reinterpret_cast<void*>(GuardAddr), GUARD_SIZE, FEXCore::Allocator::ProtectOptions::None)) {
+       LogMan::Msg::EFmt("Failed to mprotect last page of code buffer.");
+     }
+     if (Name) {
+@@ -452,7 +455,7 @@ private:
+ 
+   void Free(void* Ptr, size_t Size) override {
+     if (Lazy) {
+-      FEXCore::Allocator::VirtualFreeLazy(Ptr, Size, FEXCore::Utils::FEX_PAGE_SIZE);
++      FEXCore::Allocator::VirtualFreeLazy(Ptr, Size, GUARD_SIZE);
+     } else {
+       FEXCore::Allocator::VirtualFree(Ptr, Size);
+     }
+diff --git a/Source/Windows/Common/JITGuardPage.h b/Source/Windows/Common/JITGuardPage.h
+index 007d498..f8ecdc4 100644
+--- a/Source/Windows/Common/JITGuardPage.h
++++ b/Source/Windows/Common/JITGuardPage.h
+@@ -2,16 +2,19 @@
+ #pragma once
+ #include <FEXCore/Debug/InternalThreadState.h>
+ #include <FEXCore/Utils/LongJump.h>
++#include <FEXCore/Utils/ThreadPoolAllocator.h>
+ 
+ namespace FEX::Windows::JITGuardPage {
++constexpr size_t GUARD_SIZE = FEXCore::Utils::PooledAllocatorVirtualWithGuard::GUARD_SIZE;
++
+ static constexpr bool IsAddressInJITGuardPage(uintptr_t GuardPage, uintptr_t Address) {
+-  return GuardPage != 0 && Address >= GuardPage && Address < GuardPage + FEXCore::Utils::FEX_PAGE_SIZE;
++  return GuardPage != 0 && Address >= GuardPage && Address < GuardPage + GUARD_SIZE;
+ }
+ 
+ static_assert(!IsAddressInJITGuardPage(0, 0));
+-static_assert(IsAddressInJITGuardPage(0x1000, 0x1000));
+-static_assert(IsAddressInJITGuardPage(0x1000, 0x1fff));
+-static_assert(!IsAddressInJITGuardPage(0x1000, 0x2000));
++static_assert(IsAddressInJITGuardPage(GUARD_SIZE, GUARD_SIZE));
++static_assert(IsAddressInJITGuardPage(GUARD_SIZE, 2 * GUARD_SIZE - 1));
++static_assert(!IsAddressInJITGuardPage(GUARD_SIZE, 2 * GUARD_SIZE));
+ 
+ static inline bool HandleJITGuardPage(FEXCore::Core::InternalThreadState* Thread, void* Address, uint64_t* GPRs, __uint128_t* FPRs, uint64_t* PC) {
+   if (IsAddressInJITGuardPage(Thread->JITGuardPage, reinterpret_cast<uintptr_t>(Address))) {

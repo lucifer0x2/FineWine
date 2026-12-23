@@ -1,0 +1,26 @@
+WOW64: do not suspend a thread that holds work items (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+A thread takes all work items of other processes out of the list at once, and then
+goes through them. 0030 marks it as inside the emulator only while it holds a lock,
+so it could be suspended between two items. Nobody else knew of the changes in the
+rest, and other threads ran old code until it was resumed. Mark it for the whole
+time. x64 has done so since 0030.
+
+Test: tests/runtime/code-late-notice.c, case suspend, 32-bit, on an M3 Pro. Before, 3
+of 3 runs called old code, after none of 3.
+
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index 93adb10..ff3308d 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -279,6 +279,8 @@ bool HandleWorkItem(void* Address, SIZE_T Size, bool After, NTSTATUS Status) {
+ }
+ 
+ void ProcessCrossProcessWork() {
++  // The items are taken out of the list all at once, and only this thread knows of them until it has gone through them.
++  SuspendBlocker Blocker;
+   auto* FrontendData = GetFrontendThreadData(GetTLS().ThreadState());
+   FrontendData->InCrossProcessWork = true;
+   Wow64ProcessPendingCrossProcessItems();

@@ -1,0 +1,237 @@
+JIT: links to translations that are out of reach (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+An exit whose target lies beyond the 128 MB that a direct branch reaches was
+linked in another way: the call site kept its branch to the jump thunk, and the
+first instruction of the thunk changed from a branch to a load of the target.
+That never ran, because no code buffer is larger than 128 MB, and it was not
+safe. ARM allows an instruction that other threads may be running to be replaced
+only if the old and the new one are among a few, such as B, BL and NOP, not a
+load. There was also one record for two ways to undo a link, so two threads that
+linked the same exit in both ways could leave one of them in place.
+
+The thunk now has the way to a far target at its start and the way to the linker
+behind it, and never changes. Every link, near, far or undone, is one change of
+the call site's B or BL. The target's address is written before that. The old
+code cleaned the cache at the wrong address, but the address is read as data and
+needs no cleaning.
+
+Nothing else depends on the distance: the dispatcher and all helpers are called
+through pointers, and code never refers to anything outside of its own block
+relative to the program counter.
+
+A buffer that needs such links comes with 0049. Test with both:
+tests/runtime/code-far-links.c translates 160 MB between callers and functions,
+finds the far links in the emulator's code (1536 of 1536 exits, up to 185 MB, both
+ways), and changes the functions on four threads. A far call is as fast as a near
+one.
+
+diff --git a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+index ecf7aa3..d8ea8ba 100644
+--- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+@@ -111,9 +111,9 @@ DEF_OP(ExitFunction) {
+       // Call with known return block - unlinked
+       //    00: adr TMP1, 0xC
+       //    04: stp RetReg, TMP1, [SpReg, -0x10]!
+-      //    08: bl JmpThunk00
++      //    08: bl JmpThunk08
+       //    JmpThunk00:
+-      //    00: b 0x8
++      //    00: ldr TMP1, 0x10
+       //    04: br TMP1
+       //    08: ldr TMP1, <Shared exit linker>
+       //    0c: blr TMP1
+@@ -129,9 +129,9 @@ DEF_OP(ExitFunction) {
+       // Call with known return block after backpatching - linked out of range
+       //    00: adr TMP1, 0xC
+       //    04: stp RetReg, TMP1, [SpReg, -0x10]!
+-      //    08: bl JmpThunk00
++      //    08: bl JmpThunk00                                  - MODIFIED 2nd
+       //    JmpThunk00:
+-      //    00: ldr TMP1, 0x10                                     - MODIFIED 2nd
++      //    00: ldr TMP1, 0x10
+       //    04: br TMP1
+       //    08: ldr TMP1, <Shared exit linker>
+       //    0c: blr TMP1
+@@ -140,9 +140,9 @@ DEF_OP(ExitFunction) {
+       //    20: CallerOffset
+       //
+       // Jump - unlinked
+-      //    00: b JmpThunk00
++      //    00: b JmpThunk08
+       //    JmpThunk00:
+-      //    00: b 0x8
++      //    00: ldr TMP1, 0x10
+       //    04: br TMP1
+       //    08: ldr TMP1, <Shared exit linker>
+       //    0c: blr TMP1
+@@ -154,9 +154,9 @@ DEF_OP(ExitFunction) {
+       //    00: b HostCode                                         - MODIFIED
+       //
+       // Jump after backpatching - linked out of range
+-      //    00: b JmpThunk00
++      //    00: b JmpThunk00                                   - MODIFIED 2nd
+       //    JmpThunk00:
+-      //    00: ldr TMP1, 0x10                                     - MODIFIED 2nd
++      //    00: ldr TMP1, 0x10
+       //    04: br TMP1
+       //    08: ldr TMP1, <Shared exit linker>
+       //    0c: blr TMP1
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index c9305f4..c8cee38 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -506,35 +506,45 @@ void Arm64JITCore::Op_Unhandled(const IR::IROp_Header* IROp, IR::Ref Node) {
+   }
+ }
+ 
+-static void DirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record, bool Call) {
+-  uintptr_t JumpThunkStartAddress = reinterpret_cast<uintptr_t>(Record) - 0x10;
+-  uintptr_t CallerAddress = JumpThunkStartAddress + Record->CallerOffset;
+-  auto BranchOffset = JumpThunkStartAddress / 4 - CallerAddress / 4;
+-
+-  // Replace the patched callsite with a branch to the jump thunk.
++// The jump thunk of an exit, see ExitFunction in BranchOps.cpp. It starts with the way to a linked target out of reach. Behind
++// that is the way to the linker. FineWine: after it is written only the target's address in its record changes.
++static constexpr uint64_t THUNK_LINKER_OFFSET = 0x8;
++static constexpr uint64_t THUNK_RECORD_OFFSET = 0x10;
++
++// Changes where a branch goes that other threads may be running. ARM allows that for B and BL, not for most other instructions.
++// A thread that runs the new branch sees everything written before.
++static void PatchBranch(uintptr_t Address, uint64_t Target, bool Call) {
+   uint32_t BranchInst = 0;
+   ARMEmitter::Emitter BranchEmit(reinterpret_cast<uint8_t*>(&BranchInst), 4);
++  const auto BranchOffset = Target / 4 - Address / 4;
+   if (Call) {
+     BranchEmit.bl(BranchOffset);
+   } else {
+     BranchEmit.b(BranchOffset);
+   }
+-
+-  std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(CallerAddress)).store(BranchInst, std::memory_order::relaxed);
+-  ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(CallerAddress), 4);
++  auto Location = std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(Address));
++  if (Location.load(std::memory_order::relaxed) != BranchInst) {
++    Location.store(BranchInst, std::memory_order::release);
++    ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(Address), 4);
++  }
+ }
+ 
+-static void IndirectBlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record) {
+-  uintptr_t JumpThunkStartAddress = reinterpret_cast<uintptr_t>(Record) - 0x10;
+-  uint32_t BranchInst = 0;
+-  ARMEmitter::Emitter BranchEmit(reinterpret_cast<uint8_t*>(&BranchInst), 4);
+-  // Restore branch +2 instructions to jump to the linker block
+-  BranchEmit.b(0x2);
+-
+-  std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(JumpThunkStartAddress)).store(BranchInst, std::memory_order::relaxed);
+-  ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(JumpThunkStartAddress), 4);
++// A call with a known return block has its return address right before the branch, see ExitFunction in BranchOps.cpp.
++// For non-calls, this would extend into the block's code, however that's fine as an out-of-range adr would never
++// be generated avoiding any false positives.
++static bool IsKnownCall(uintptr_t CallerAddress) {
++  uint32_t MarkerInst = 0;
++  ARMEmitter::Emitter MarkerEmit(reinterpret_cast<uint8_t*>(&MarkerInst), 4);
++  MarkerEmit.adr(TMP1, 0xC);
++  return *reinterpret_cast<uint32_t*>(CallerAddress - 0x8) == MarkerInst;
++}
+ 
+-  // No need to reset HostCode here as the exit linker pointer is stored separately, and if the block is relinked it will be updated.
++// Makes the exit go to the linker again, whether its target was in reach or not.
++static void BlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record) {
++  uintptr_t JumpThunkStartAddress = reinterpret_cast<uintptr_t>(Record) - THUNK_RECORD_OFFSET;
++  uintptr_t CallerAddress = JumpThunkStartAddress + Record->CallerOffset;
++  // No need to reset HostCode here. Nothing leads to it now, and it is updated if the block is relinked.
++  PatchBranch(CallerAddress, JumpThunkStartAddress + THUNK_LINKER_OFFSET, IsKnownCall(CallerAddress));
+ }
+ 
+ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEXCore::Context::ExitFunctionLinkData* Record) {
+@@ -565,13 +575,9 @@ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEX
+   }
+ 
+   // See ExitFunction in BranchOps.cpp for an assembly level view of the handled cases.
+-  uintptr_t JumpThunkStartAddress = reinterpret_cast<uintptr_t>(Record) - 0x10;
++  uintptr_t JumpThunkStartAddress = reinterpret_cast<uintptr_t>(Record) - THUNK_RECORD_OFFSET;
+   uintptr_t CallerAddress = JumpThunkStartAddress + Record->CallerOffset;
+ 
+-  uint32_t ExpectedKnownCallMarkerInst = 0;
+-  ARMEmitter::Emitter ExpectedKnownCallMarkerEmit(reinterpret_cast<uint8_t*>(&ExpectedKnownCallMarkerInst), 4);
+-  ExpectedKnownCallMarkerEmit.adr(TMP1, 0xC);
+-
+   // Guard the LookupCache lock with the code invalidation mutex, to avoid issues with forking
+   auto lk_inval = GuardSignalDeferringSection<std::shared_lock>(static_cast<Context::ContextImpl*>(Thread->CTX)->CodeInvalidationMutex, Thread);
+ 
+@@ -588,46 +594,16 @@ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEX
+     return Frame->Pointers.DispatcherLoopTop;
+   }
+ 
+-  auto BranchOffset = HostCode / 4 - CallerAddress / 4;
+-
+-  // For non-calls, this would extend into the block's code, however that's fine as an out-of-range adr would never
+-  // be generated avoiding any false positives.
+-  uintptr_t KnownCallMarkerAddr = CallerAddress - 0x8;
+-  uint32_t KnownCallMarkerInst = *reinterpret_cast<uint32_t*>(KnownCallMarkerAddr);
+-  if (ARMEmitter::Emitter::IsInt26(BranchOffset)) {
+-    // Directly patch the callsite with the appropriate branch instruction.
+-    uint32_t BranchInst = 0;
+-    ARMEmitter::Emitter BranchEmit(reinterpret_cast<uint8_t*>(&BranchInst), 4);
+-
+-    if (KnownCallMarkerInst == ExpectedKnownCallMarkerInst) {
+-      BranchEmit.bl(BranchOffset);
+-      Thread->LookupCache->AddBlockLink(
+-        GuestRip, Record, [](FEXCore::Context::ExitFunctionLinkData* Record) { DirectBlockDelinker(Record, true); }, lk);
+-    } else {
+-      BranchEmit.b(BranchOffset);
+-      Thread->LookupCache->AddBlockLink(
+-        GuestRip, Record, [](FEXCore::Context::ExitFunctionLinkData* Record) { DirectBlockDelinker(Record, false); }, lk);
+-    }
+-
+-    std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(CallerAddress)).store(BranchInst, std::memory_order::relaxed);
+-    ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(CallerAddress), 4);
+-  } else {
+-    // This case is common between calls and jumps as the thunk callsite can be left untouched.
+-    std::atomic_ref<uint64_t>(Record->HostCode).store(HostCode, std::memory_order::seq_cst);
+-#ifdef ARCHITECTURE_arm64
+-    // Make memory write visible to other threads reading the same location
+-    asm volatile("dc cvau, %0; dsb ish" : : "r"(Record->HostCode) :);
+-#endif
+-
+-    uint32_t LdrInst = 0;
+-    ARMEmitter::Emitter LdrEmit(reinterpret_cast<uint8_t*>(&LdrInst), 4);
+-    LdrEmit.ldr(TMP1, reinterpret_cast<uint64_t>(&Record->HostCode) - JumpThunkStartAddress);
+-    std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(JumpThunkStartAddress)).store(LdrInst, std::memory_order::relaxed);
+-    ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(JumpThunkStartAddress), 4);
+-
+-    Thread->LookupCache->AddBlockLink(GuestRip, Record, IndirectBlockDelinker, lk);
++  uint64_t Target = HostCode;
++  if (!ARMEmitter::Emitter::IsInt26(HostCode / 4 - CallerAddress / 4)) {
++    // Out of reach for the callsite: through the thunk, which loads the address from the record.
++    std::atomic_ref<uint64_t>(Record->HostCode).store(HostCode, std::memory_order::relaxed);
++    Target = JumpThunkStartAddress;
+   }
+ 
++  Thread->LookupCache->AddBlockLink(GuestRip, Record, BlockDelinker, lk);
++  PatchBranch(CallerAddress, Target, IsKnownCall(CallerAddress));
++
+   return HostCode;
+ }
+ 
+@@ -1091,12 +1067,12 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+     // Align as 64-bit atomics are used on the HostCode field.
+     Align(8);
+ 
+-    ARMEmitter::ForwardLabel l_DoLink;
++    // The way to a linked target out of reach
+     uint64_t ThunkAddress = GetCursorAddress<uint64_t>();
+-    BindOrRestart(&PendingJumpThunk.Label);
+-    b_OrRestart(&l_DoLink);
++    ldr(TMP1, static_cast<int32_t>(THUNK_RECORD_OFFSET + offsetof(Context::ExitFunctionLinkData, HostCode)));
+     br(TMP1);
+-    BindOrRestart(&l_DoLink);
++    // The way to the linker
++    BindOrRestart(&PendingJumpThunk.Label);
+     ldr(TMP1, &l_ExitLink);
+     blr(TMP1);
+ 

@@ -1,0 +1,283 @@
+JIT: returns and indirect branches run straight through (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+A return that matches the call-return stack, and an indirect branch that hits
+the L1 cache, jumped over the code for a miss. That code now stands behind the
+blocks, and the usual way has one taken branch less.
+
+A return also checked for a suspend request. It does not need to: it pops an
+entry that only a call pushed, and each call enters a function, where the check
+is. So no loop can run without passing a check. Everyone else who enters a block
+behind a call (the dispatcher, a jump, a return that misses) goes through an
+entry of its own, with the check.
+
+Tests: tests/runtime/returns.c returns to changed addresses, drops frames, uses
+RET as a jump, and suspends a thread 1200 times in loops that consist only of
+jumps to a place behind a call, of such returns, of calls and of deep returns.
+
+diff --git a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+index 36261f9..ecf7aa3 100644
+--- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+@@ -9,6 +9,7 @@ $end_info$
+ #include "FEXCore/IR/IR.h"
+ #include "Interface/Core/LookupCache.h"
+ 
++#include "Interface/Core/JIT/DebugData.h"
+ #include "Interface/Core/JIT/JITClass.h"
+ 
+ #include <FEXCore/Core/Thunks.h>
+@@ -192,33 +193,24 @@ DEF_OP(ExitFunction) {
+     }
+ #endif
+   } else {
+-    ARMEmitter::ForwardLabel SkipFullLookup;
+     auto RipReg = GetReg(Op->NewRIP);
++    const uint64_t GuestEntryOffset = DebugData->GuestOpcodes.empty() ? 0 : DebugData->GuestOpcodes.back().GuestEntryOffset;
+ 
+     if (Op->Hint == IR::BranchHint::Return) {
+       // First try to pop from the call-ret stack, otherwise follow the normal path (but ending in a ret)
+       ldp<ARMEmitter::IndexType::POST>(TMP1, TMP2, REG_CALLRET_SP, 0x10);
+       sub(TMP1, TMP1, RipReg.X());
+-      (void)cbz(ARMEmitter::Size::i64Bit, TMP1, &SkipFullLookup);
++      auto& Miss = PendingExitMisses.emplace_back(RipReg, true, GuestEntryOffset);
++      cbnz_OrRestart(ARMEmitter::Size::i64Bit, TMP1, &Miss.Label);
++      ret(TMP2);
++      return;
+     }
+ 
+-    // L1 Cache
+-    ldp<ARMEmitter::IndexType::OFFSET>(TMP1, TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.L1Pointer));
+-
+-    // Calculate (tmp1 + ((ripreg & L1_ENTRIES_MASK) << 4)) for the address
+-    // L1Mask is pre-shifted.
+-    and_(ARMEmitter::Size::i64Bit, TMP2, TMP2, RipReg, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)));
+-    add(TMP1, TMP1, TMP2);
+-
+-    ldp<ARMEmitter::IndexType::OFFSET>(TMP2, TMP1, TMP1, 0);
++    auto& Miss = PendingExitMisses.emplace_back(RipReg, false, GuestEntryOffset);
++    EmitL1Lookup(RipReg);
++    cbnz_OrRestart(ARMEmitter::Size::i64Bit, TMP1, &Miss.Label);
++    BindOrRestart(&Miss.Resume);
+ 
+-    // Note: sub+cbnz used over cmp+br to preserve flags.
+-    sub(TMP1, TMP1, RipReg.X());
+-    (void)cbz(ARMEmitter::Size::i64Bit, TMP1, &SkipFullLookup);
+-    ldr(TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTop));
+-    str(RipReg.X(), STATE, offsetof(FEXCore::Core::CpuStateFrame, State.rip));
+-
+-    (void)Bind(&SkipFullLookup);
+     if (Op->Hint == IR::BranchHint::Call) {
+       ARMEmitter::ForwardLabel l_CallReturn;
+       if (!Op->CallReturnBlock.IsInvalid()) {
+@@ -231,14 +223,50 @@ DEF_OP(ExitFunction) {
+       }
+       blr(TMP2);
+       (void)Bind(&l_CallReturn);
+-    } else if (Op->Hint == IR::BranchHint::Return) {
+-      ret(TMP2);
+     } else {
+       br(TMP2);
+     }
+   }
+ }
+ 
++// Leaves the host address in TMP2 and zero in TMP1 if RipReg is in the L1 cache. Keeps the flags.
++void Arm64JITCore::EmitL1Lookup(ARMEmitter::Register RipReg) {
++  ldp<ARMEmitter::IndexType::OFFSET>(TMP1, TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.L1Pointer));
++
++  // Calculate (tmp1 + ((ripreg & L1_ENTRIES_MASK) << 4)) for the address
++  // L1Mask is pre-shifted.
++  and_(ARMEmitter::Size::i64Bit, TMP2, TMP2, RipReg, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)));
++  add(TMP1, TMP1, TMP2);
++
++  ldp<ARMEmitter::IndexType::OFFSET>(TMP2, TMP1, TMP1, 0);
++
++  // Note: sub+cbnz used over cmp+br to preserve flags.
++  sub(TMP1, TMP1, RipReg.X());
++}
++
++void Arm64JITCore::EmitPendingExitMisses() {
++  for (auto& Miss : PendingExitMisses) {
++    DebugData->GuestOpcodes.push_back({Miss.GuestEntryOffset, GetCursorAddress<uint8_t*>() - CodeData.BlockBegin});
++    BindOrRestart(&Miss.Label);
++
++    ARMEmitter::ForwardLabel Hit;
++    if (Miss.IsReturn) {
++      EmitL1Lookup(Miss.RipReg);
++      (void)cbz(ARMEmitter::Size::i64Bit, TMP1, &Hit);
++    }
++
++    ldr(TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTop));
++    str(Miss.RipReg.X(), STATE, offsetof(FEXCore::Core::CpuStateFrame, State.rip));
++
++    if (Miss.IsReturn) {
++      (void)Bind(&Hit);
++      ret(TMP2);
++    } else {
++      b_OrRestart(&Miss.Resume);
++    }
++  }
++}
++
+ DEF_OP(Jump) {
+   const auto Op = IROp->C<IR::IROp_Jump>();
+ 
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index a8bcbc0..bfa4b54 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -791,23 +791,29 @@ void Arm64JITCore::EmitSuspendInterruptCheck() {
+   }
+ 
+ #ifdef _WIN32
+-  static constexpr uint16_t SuspendMagic {0xCAFE};
+-
+   ARMEmitter::ForwardLabel l_NoSuspend;
++  const auto Size = LoadSuspendRequest();
++  (void)cbz(Size, TMP2, &l_NoSuspend);
++  brk(SuspendMagic);
++  (void)Bind(&l_NoSuspend);
++#endif
++}
++
++#ifdef _WIN32
++// Leaves zero in TMP2 if no one asks for this thread to stop. Keeps the flags.
++ARMEmitter::Size Arm64JITCore::LoadSuspendRequest() {
+ #ifdef ARCHITECTURE_arm64ec
+   static_assert(offsetof(Core::CpuStateFrame, MixedReadPending) == offsetof(Core::CpuStateFrame, SuspendDoorbell) + 4);
+   ldr(TMP2, STATE_PTR(CpuStateFrame, SuspendDoorbell));
+-  (void)cbz(ARMEmitter::Size::i64Bit, TMP2, &l_NoSuspend);
++  return ARMEmitter::Size::i64Bit;
+ #else
+   ldr(TMP2.W(), STATE_PTR(CpuStateFrame, SuspendDoorbell));
+-  (void)cbz(ARMEmitter::Size::i32Bit, TMP2, &l_NoSuspend);
+-#endif
+-  brk(SuspendMagic);
+-  (void)Bind(&l_NoSuspend);
++  return ARMEmitter::Size::i32Bit;
+ #endif
+ }
++#endif
+ 
+-void Arm64JITCore::EmitEntryPoint(ARMEmitter::BackwardLabel& HeaderLabel, bool CheckTF) {
++void Arm64JITCore::EmitEntryPoint(ARMEmitter::BackwardLabel& HeaderLabel, bool CheckTF, bool CheckSuspend) {
+   // Get the address of the JITCodeHeader and store in to the core state.
+   // Two instruction cost, each 1 cycle.
+   adr_OrRestart(TMP1, &HeaderLabel);
+@@ -828,7 +834,30 @@ void Arm64JITCore::EmitEntryPoint(ARMEmitter::BackwardLabel& HeaderLabel, bool C
+     }
+   }
+ 
+-  EmitSuspendInterruptCheck();
++  if (CheckSuspend) {
++    EmitSuspendInterruptCheck();
++  }
++}
++
++// The way into a block behind a call for everyone but the return itself, with the check for a suspend request.
++// A return does without the check: it pops an entry of the call-return stack, which only a call fills, and calls go
++// to the start of a function, where the check is. So no loop can run without passing a check.
++void Arm64JITCore::EmitPendingBlockEntries(ARMEmitter::BackwardLabel& HeaderLabel) {
++  for (const auto& Block : PendingBlockEntries) {
++    CodeData.EntryPoints.emplace(Entry + Block.GuestEntryOffset, GetCursorAddress<uint8_t*>());
++    DebugData->GuestOpcodes.push_back({Block.GuestEntryOffset, GetCursorAddress<uint8_t*>() - CodeData.BlockBegin});
++
++#ifdef _WIN32
++    const auto Size = LoadSuspendRequest();
++    cbz_OrRestart(Size, TMP2, Block.ReturnLabel);
++    // The handler finds the guest's address through the header, and never comes back here.
++    adr_OrRestart(TMP1, &HeaderLabel);
++    str(TMP1, STATE, offsetof(FEXCore::Core::CPUState, InlineJITBlockHeader));
++    brk(SuspendMagic);
++#else
++    b_OrRestart(Block.ReturnLabel);
++#endif
++  }
+ }
+ 
+ 
+@@ -889,6 +918,8 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+   JumpTargets.clear();
+   CallReturnTargets.clear();
+   PendingJumpThunks.clear();
++  PendingExitMisses.clear();
++  PendingBlockEntries.clear();
+   JumpTargets.resize(IR->GetHeader()->BlockCount, {});
+   Relocations.resize(PrevNumAllocations, FEXCore::CPU::Relocation::Default()); // Discard any relocations generated from a previous attempt
+ 
+@@ -983,10 +1014,16 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+         PendingCallReturnTargetLabel = nullptr;
+ 
+         BindOrRestart(&IsReturnTarget->second);
+-        CodeData.EntryPoints.emplace(BlockStartRIP, GetCursorAddress<uint8_t*>());
+         DebugData->GuestOpcodes.push_back({BlockIROp->GuestEntryOffset, GetCursorAddress<uint8_t*>() - CodeData.BlockBegin});
+ 
+-        EmitEntryPoint(JITCodeHeaderLabel, CheckTF);
++        const bool IsFunctionEntry = BlockStartRIP == Entry;
++        if (IsFunctionEntry) {
++          CodeData.EntryPoints.emplace(BlockStartRIP, GetCursorAddress<uint8_t*>());
++        } else {
++          PendingBlockEntries.push_back({BlockIROp->GuestEntryOffset, &IsReturnTarget->second});
++        }
++
++        EmitEntryPoint(JITCodeHeaderLabel, CheckTF, IsFunctionEntry);
+       }
+ 
+       if (PendingCallReturnTargetLabel) {
+@@ -1025,6 +1062,9 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+   }
+   PendingTargetLabel = nullptr;
+ 
++  EmitPendingExitMisses();
++  EmitPendingBlockEntries(JITCodeHeaderLabel);
++
+   ARMEmitter::ForwardLabel l_ExitLink;
+   for (auto& PendingJumpThunk : PendingJumpThunks) {
+     // Align as 64-bit atomics are used on the HostCode field.
+diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+index 6641626..e6205e9 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -114,6 +114,24 @@ private:
+   };
+   fextl::vector<PendingJumpThunk> PendingJumpThunks;
+ 
++  // FineWine: what an indirect branch or a return does when its first lookup misses. It is emitted
++  // after the blocks, so that a hit runs straight through without a taken branch.
++  struct PendingExitMiss {
++    ARMEmitter::Register RipReg;
++    bool IsReturn;
++    uint64_t GuestEntryOffset;
++    ARMEmitter::ForwardLabel Label;
++    ARMEmitter::BackwardLabel Resume;
++  };
++  fextl::vector<PendingExitMiss> PendingExitMisses;
++
++  // FineWine: the entry for the dispatcher of a block that calls return to. Returns skip its suspend check.
++  struct PendingBlockEntry {
++    uint64_t GuestEntryOffset;
++    ARMEmitter::BiDirectionalLabel* ReturnLabel;
++  };
++  fextl::vector<PendingBlockEntry> PendingBlockEntries;
++
+   Utils::PoolBufferWithTimedRetirement<uint8_t*, 5000, 500> TempCodeBufferAllocator;
+ 
+   static uint64_t ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEXCore::Context::ExitFunctionLinkData* Record);
+@@ -660,9 +678,14 @@ private:
+   void EmitDivllu(ARMEmitter::Register Quotient, ARMEmitter::Register Remainder, ARMEmitter::Register Upper, ARMEmitter::Register Lower,
+                   ARMEmitter::Register Divisor);
+ 
++  static constexpr uint16_t SuspendMagic {0xCAFE};
++  ARMEmitter::Size LoadSuspendRequest();
+   void EmitSuspendInterruptCheck();
+ 
+-  void EmitEntryPoint(ARMEmitter::BackwardLabel& HeaderLabel, bool CheckTF);
++  void EmitEntryPoint(ARMEmitter::BackwardLabel& HeaderLabel, bool CheckTF, bool CheckSuspend);
++  void EmitPendingBlockEntries(ARMEmitter::BackwardLabel& HeaderLabel);
++  void EmitL1Lookup(ARMEmitter::Register RipReg);
++  void EmitPendingExitMisses();
+ 
+   [[nodiscard]] CodeBuffer::CodeBufferAllocation AllocateCodeBufferInSharedCache(size_t Size);
+ 

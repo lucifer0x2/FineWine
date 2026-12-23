@@ -1,0 +1,85 @@
+JIT: handle a suspend request behind the blocks (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+Each function entry and each jump back looks for a suspend request and jumped
+over a BRK when there is none, which is always. A loop had two taken branches in
+each round. The BRK now stands behind the blocks. When and where the check runs
+does not change. The guest address of the check is recorded for the BRK, so the
+suspended thread shows the same address as before.
+
+Tests: tests/runtime/returns.c, suspend-spin.c and code-rewrite-churn.c suspend.
+
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index bfa4b54..4713290 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -791,14 +791,22 @@ void Arm64JITCore::EmitSuspendInterruptCheck() {
+   }
+ 
+ #ifdef _WIN32
+-  ARMEmitter::ForwardLabel l_NoSuspend;
++  // The request is handled after the blocks, so that a loop has no second taken branch in each round.
++  auto& Suspend = PendingSuspends.emplace_back(DebugData->GuestOpcodes.empty() ? 0 : DebugData->GuestOpcodes.back().GuestEntryOffset);
+   const auto Size = LoadSuspendRequest();
+-  (void)cbz(Size, TMP2, &l_NoSuspend);
+-  brk(SuspendMagic);
+-  (void)Bind(&l_NoSuspend);
++  cbnz_OrRestart(Size, TMP2, &Suspend.Label);
+ #endif
+ }
+ 
++void Arm64JITCore::EmitPendingSuspends() {
++  for (auto& Suspend : PendingSuspends) {
++    // The handler looks up the guest's address from here, and it is that of the check. It never comes back here.
++    DebugData->GuestOpcodes.push_back({Suspend.GuestEntryOffset, GetCursorAddress<uint8_t*>() - CodeData.BlockBegin});
++    BindOrRestart(&Suspend.Label);
++    brk(SuspendMagic);
++  }
++}
++
+ #ifdef _WIN32
+ // Leaves zero in TMP2 if no one asks for this thread to stop. Keeps the flags.
+ ARMEmitter::Size Arm64JITCore::LoadSuspendRequest() {
+@@ -920,6 +928,7 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+   PendingJumpThunks.clear();
+   PendingExitMisses.clear();
+   PendingBlockEntries.clear();
++  PendingSuspends.clear();
+   JumpTargets.resize(IR->GetHeader()->BlockCount, {});
+   Relocations.resize(PrevNumAllocations, FEXCore::CPU::Relocation::Default()); // Discard any relocations generated from a previous attempt
+ 
+@@ -1064,6 +1073,7 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+ 
+   EmitPendingExitMisses();
+   EmitPendingBlockEntries(JITCodeHeaderLabel);
++  EmitPendingSuspends();
+ 
+   ARMEmitter::ForwardLabel l_ExitLink;
+   for (auto& PendingJumpThunk : PendingJumpThunks) {
+diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+index e6205e9..b5d3c9e 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -125,6 +125,13 @@ private:
+   };
+   fextl::vector<PendingExitMiss> PendingExitMisses;
+ 
++  // FineWine: where a suspend check goes when there is a request.
++  struct PendingSuspend {
++    uint64_t GuestEntryOffset;
++    ARMEmitter::ForwardLabel Label;
++  };
++  fextl::vector<PendingSuspend> PendingSuspends;
++
+   // FineWine: the entry for the dispatcher of a block that calls return to. Returns skip its suspend check.
+   struct PendingBlockEntry {
+     uint64_t GuestEntryOffset;
+@@ -686,6 +693,7 @@ private:
+   void EmitPendingBlockEntries(ARMEmitter::BackwardLabel& HeaderLabel);
+   void EmitL1Lookup(ARMEmitter::Register RipReg);
+   void EmitPendingExitMisses();
++  void EmitPendingSuspends();
+ 
+   [[nodiscard]] CodeBuffer::CodeBufferAllocation AllocateCodeBufferInSharedCache(size_t Size);
+ 
