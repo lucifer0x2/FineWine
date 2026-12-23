@@ -114,7 +114,11 @@ public:
     auto &draw = groups[used-1].event;
     if (draw.color != previousBuffer || !draw.reads[0]) return;
     auto request = controls.contactRequest();
+#if __has_include("CameraTrace.hpp")
+    if (!request && !camera.waiting()) return;
+#else
     if (!request) return;
+#endif
     auto &rt = state.OutputMerger.RTVs[0];
     if (!rt || rt->texture_->sampleCount() != 1 || rt->texture_->arrayLength() != 1) return void(miss(IDV_MISS(Target)));
     auto w = rt->texture_->width(), h = rt->texture_->height();
@@ -134,6 +138,10 @@ public:
       D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
       entry.SRV->GetDesc(&desc);
       if (desc.Format != DXGI_FORMAT_R24_UNORM_X8_TYPELESS) return void(miss(IDV_MISS(View)));
+#if __has_include("CameraTrace.hpp")
+      if (camera.on) camera.match(z, entry.SRV->texture());
+      if (!request) return;
+#endif
       auto pso = pipeline(device, rt->pixelFormat(), (request >> 24) == 4 && !(request & (1u << 23)));
       if (!pso) return void(miss(IDV_MISS(Format)));
       submit(rt->texture(), rt->viewId(), entry.SRV->texture(), pso, request);

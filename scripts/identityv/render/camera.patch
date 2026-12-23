@@ -1,0 +1,107 @@
+--- a/src/d3d11/d3d11_buffer.cpp
++++ b/src/d3d11/d3d11_buffer.cpp
+@@ -86,5 +86,7 @@ public:
+     buffer_ = new Buffer(pDesc->ByteWidth, device->GetMTLDevice());
+     Flags<BufferAllocationFlag> flags;
+-    if (!m_parent->IsTraced() && pDesc->Usage == D3D11_USAGE_DYNAMIC)
++    // Reading write-combined memory is slow, and the camera is read from constant buffers.
++    if (!m_parent->IsTraced() && pDesc->Usage == D3D11_USAGE_DYNAMIC &&
++        !(m_parent->depthTrace.camera.on && (pDesc->BindFlags & D3D11_BIND_CONSTANT_BUFFER)))
+       flags.set(BufferAllocationFlag::CpuWriteCombined);
+     // if (pDesc->Usage != D3D11_USAGE_DEFAULT)
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -1239,4 +1239,6 @@ public:
+           return;
+         }
++        if (device->depthTrace.camera.on && (desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) && GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
++          device->depthTrace.camera.patch(dynamic, buffer_len, copy_offset, pSrcData, copy_len);
+       }
+       if (auto staging = GetStagingResource(pDstResource, DstSubresource); unlikely(staging)) {
+@@ -1307,4 +1309,13 @@ public:
+         });
+       });
++    if (!device->depthTrace.camera.on || !device->depthTrace.camera.found()) return;
++    auto &queue = device->GetDXMTDevice().queue();
++    camera::Job job;
++    auto depth = device->depthTrace.camera.take(job, queue.CurrentSeqId(), queue.CoherentSeqId());
++    if (!depth) return;
++    InvalidateCurrentPass(true);
++    EmitOP([depth = std::move(depth), job = std::move(job)](ArgumentEncodingContext &ctx) mutable {
++      ctx.camera(depth, std::move(job));
++    });
+   }
+   void
+--- a/src/dxmt/dxmt_command.metal
++++ b/src/dxmt/dxmt_command.metal
+@@ -311,4 +311,5 @@ constexpr sampler gamma_sampler(coord::normalized, filter::linear, address::clam
+ #include "SSAO.metal"
+ #include "Live.metal"
++#include "Camera.metal"
+ #include "Comparison.metal"
+ struct DXMTPresentMetadata {
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -31,4 +31,22 @@ namespace dxmt {
+ 
+ #include "SsaoPass.hpp"
++struct CameraData : EncoderData {
++  TextureViewRef depth;
++  camera::Job job;
++};
++
++void ArgumentEncodingContext::camera(Rc<Texture> &depth, camera::Job &&job) {
++  assert(!encoder_current);
++  auto data = allocate<CameraData>();
++  data->type = EncoderType::Camera;
++  data->id = nextEncoderId();
++  data->fence_wait = {};
++  data->fence_update = {data->id};
++  encoder_current = data;
++  data->depth = access(depth, depth->fullView, ResourceAccess::Read);
++  data->job = std::move(job);
++  endPass();
++}
++
+ ArgumentEncodingContext::ArgumentEncodingContext(CommandQueue &queue, WMT::Device device, InternalCommandLibrary &lib) :
+     device_(device),
+@@ -1165,4 +1183,12 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+       break;
+     }
++    case EncoderType::Camera: {
++      auto data = static_cast<CameraData *>(current);
++      camera::encode(device_, lib.getLibrary(), cmdbuf, data->depth.texture(), data->job,
++          [&](auto &&encoder) { data->fence_wait.forEach([&](auto id) { encoder(fence_pool_[id]); }); },
++          [&](auto &&encoder) { data->fence_update.forEach([&](auto id) { encoder(fence_pool_[id]); }); });
++      data->~CameraData();
++      break;
++    }
+     case EncoderType::Ssao: {
+       auto data = static_cast<SsaoData *>(current);
+@@ -1296,4 +1322,6 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
+   if (former->type == EncoderType::Ssao || latter->type == EncoderType::Ssao)
+     return DXMT_ENCODER_LIST_OP_SYNCHRONIZE;
++  if (former->type == EncoderType::Camera || latter->type == EncoderType::Camera)
++    return DXMT_ENCODER_LIST_OP_SYNCHRONIZE;
+   if (former->type == EncoderType::SignalEvent)
+     return DXMT_ENCODER_LIST_OP_SYNCHRONIZE;
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -37,4 +37,5 @@
+ #include <cassert>
+ #include "Effects.hpp"
++#include "CameraPass.hpp"
+ 
+ #define DXMT_IMPLEMENT_ME __builtin_unreachable();
+@@ -118,4 +119,5 @@ enum class EncoderType {
+   Present,
+   Ssao,
++  Camera,
+   SpatialUpscale,
+   SignalEvent,
+@@ -672,4 +674,5 @@ public:
+   void ssao(Rc<Texture> &target, uint64_t view, Rc<Texture> &depth,
+             WMT::RenderPipelineState pipeline, uint32_t request);
++  void camera(Rc<Texture> &depth, camera::Job &&job);
+   void present(Rc<Texture> &texture, Rc<Presenter> &presenter, double after, DXMTPresentMetadata metadata);
+ 

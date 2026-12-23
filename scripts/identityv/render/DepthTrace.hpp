@@ -11,6 +11,9 @@
 #include "MatchLog.hpp"
 #include <chrono>
 #endif
+#if __has_include("CameraTrace.hpp")
+#include "CameraTrace.hpp"
+#endif
 
 namespace dxmt {
 
@@ -132,13 +135,22 @@ public:
       e.viewport = {v.TopLeftX, v.TopLeftY, v.Width, v.Height, v.MinDepth, v.MaxDepth};
     }
     append(e, true);
+#if __has_include("CameraTrace.hpp")
+    if (camera.on && e.write && e.format == 45) camera.draw(e.depth, e.width, e.height, state.ShaderStages[PipelineStage::Vertex]);
+#endif
   }
 
 #if __has_include("SsaoMatch.hpp")
 #include "SsaoMatch.hpp"
 #endif
   uint32_t applied = 0;
+#if __has_include("CameraTrace.hpp")
+  CameraTrace camera;
+#endif
   void reset() {
+#if __has_include("CameraTrace.hpp")
+    if (camera.on) camera.next();
+#endif
     applied = 0;
 #if __has_include("SsaoMatch.hpp") && __has_include("MatchLog.hpp")
     missed = 0;
