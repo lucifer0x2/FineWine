@@ -51,7 +51,7 @@ directory. Details and authorship: [Licence and provenance](#licence-and-provena
 | `ARM` | 17 (`stage1-macos` 7, `stage2-dwproton/ace-core` 6, `misc` 4) + `winemac-shim/fwalpha.m` | Wine 11.21 | `scripts/build-wine-arm.sh apply` | Patcher, ARM; also the base of FineWine's runtime |
 | `runtime` | 167 | Wine 12.0-rc1, after `ARM` | `scripts/build-finewine-runtime.sh apply` | FineWine |
 | `fex` | 31 | FEX-2612 | `scripts/build-fex.sh` | FineWine |
-| `dxmt` | 21 + meson cross file | DXMT (`DXMT_COMMIT`) | `scripts/build-dxmt.sh` | FineWine |
+| `dxmt` | 22 + meson cross file | DXMT (`DXMT_COMMIT`) | `scripts/build-dxmt.sh` | FineWine |
 | `dxvk` | 3 | DXVK 1.10.3 from CrossOver's source archive | `scripts/build-dxvk.sh` | FineWine |
 | `gldirect` | 1 | GLDirect (`GLDIRECT_COMMIT`) | `scripts/build-gldirect.sh` | FineWine |
 | `mtld3d` | 3 | mtld3d v0.18.0 | `scripts/build-mtld3d.sh build` | FineWine |
@@ -1647,6 +1647,7 @@ order (two patches share the number `0009`). The DLLs are built for ARM64EC with
   side; Wine's vkd3d keeps the two FineWine GUIDs of runtime patch 0009. The request goes only to
   a driver that takes it (MoltenVK's driver id, or "FineWine MetalFX" in `driverInfo`, checked
   once for the process and once for vkd3d-proton's device); elsewhere DLSS is reported as not
+| `0022` | a division in a pixel or compute shader may use the reciprocal | FineWine |
   available. NVAPI gains the Direct3D 12 calls Control Resonant asks for
   (`SetCreatePipelineStateOptions`) and those dxvk-nvapi answers for an Ada GPU (shader
   extensions off, graphics and ray tracing caps, meta commands none, Reflex markers as no-ops);
@@ -1753,6 +1754,14 @@ release in `finewine-sources.lock` (`MTLD3D_*`). Only `mtld3d.so` is built from 
 the crates its `unix/Cargo.lock` pins); the DLLs are the release's.
 
 | Patch | What it does | Origin |
+- `0022-airconv-a-division-in-a-pixel-or-compute-shader-may-use-the-reciprocal.patch`: Metal rounds
+  every division correctly unless the instruction may use a reciprocal, which takes 20 to 30
+  instructions more. Direct3D 11 allows x * (1 / y), `precise` or not. Unity's shader model 4.0
+  shaders do not ask for it. Colour-only pixel shaders and compute shaders now get it. Everything
+  before the rasterizer and pixel shaders that write depth divide exactly, because another pass may
+  compare their results for equality. Of 16.7 million quotients 71.6% stay the same, the largest
+  error is 1.74 ULP. Cached shaders are translated again once.
+  Test: `tests/runtime/d3d11-division.c`.
 |---|---|---|
 | `0001` | pointers of 32-bit programs in FineWine's memory window | FineWine |
 | `0002` | shader and pipeline compiles reach the FineWine overlay | FineWine |

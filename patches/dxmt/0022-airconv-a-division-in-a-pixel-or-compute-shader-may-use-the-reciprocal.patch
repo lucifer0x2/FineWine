@@ -1,0 +1,98 @@
+airconv: a division in a pixel or compute shader may use the reciprocal
+
+Metal rounds a division correctly unless the instruction may use a reciprocal, and that takes 20 to 30
+instructions more each. airconv gave the permission only to shaders that declare refactoringAllowed and
+to operations without `precise`. Shader model 4.0 bytecode of Unity almost never declares it, and the game
+Identity V marks many of its operations `precise`.
+
+Direct3D 11 allows x * (1 / y) for every division, `precise` or not (functional specification,
+3.1.3.2: the reciprocal within 1 ULP, the product within 0.5). It is a matter of precision, not of the
+order of operations: neither LLVM nor Metal regroups nested divisions with this permission alone.
+
+What another pass may compare for equality keeps the exact division: everything before the rasterizer,
+because of the position, and every pixel shader that writes depth. That includes the few that write a
+depth they did not divide for, for example Unity's camera motion vectors.
+
+Measured on an M3 Pro, 16.7 million pairs: 71.6% equal, the rest 1 ULP away, 0.02% 2 ULP, largest error
+1.74 ULP. So 41 * (1 / 41) can be just below 1, as on other GPUs that divide this way, and floor() of
+such a quotient 1 less. A divisor above 2^126 gives 0 (NaN if the dividend is infinite), because its
+reciprocal is a denormal, which Direct3D flushes. 0/0, x/0 and x/infinity are as before.
+
+CrossBench3D, 2560x1440: 11.42 to 10.0 ms per frame, measured before pixel shaders that write depth were
+excluded and with a second, much smaller change that is not part of this patch.
+
+The shader cache key changes (AIRCONV_VERSION * 100 + 4), so cached shaders are made again once.
+
+Tests: tests/runtime/d3d11-division.c. It allows an error of 2 ULP, and none in a pixel shader that writes
+depth.
+
+diff --git a/src/airconv/nt/dxbc_converter_base.cpp b/src/airconv/nt/dxbc_converter_base.cpp
+--- a/src/airconv/nt/dxbc_converter_base.cpp
++++ b/src/airconv/nt/dxbc_converter_base.cpp
+@@ -931,7 +931,7 @@
+     Value = air.CreateFPUnOp(AIRBuilder::exp2, Value);
+     break;
+   case FloatUnaryOp::Rcp:
+-    Value = ir.CreateFDiv(llvm::ConstantFP::get(Value->getType(), 1.0), Value);
++    Value = CreateDivision(llvm::ConstantFP::get(Value->getType(), 1.0), Value);
+     break;
+   case FloatUnaryOp::Rsq:
+     Value = air.CreateFPUnOp(AIRBuilder::rsqrt, Value);
+@@ -979,7 +979,7 @@
+     break;
+   }
+   case FloatBinaryOp::Div:
+-    Result = ir.CreateFDiv(LHS, RHS);
++    Result = CreateDivision(LHS, RHS);
+     break;
+   case FloatBinaryOp::Min: {
+     Result = air.CreateFPBinOp(AIRBuilder::fmin, LHS, RHS);
+@@ -2984,6 +2984,24 @@
+   return ir.CreateSelect(
+       ir.CreateICmpULT(Index, ir.CreateLShr(ByteLength, 2)), Addr, llvm::Constant::getNullValue(Addr->getType())
+   );
++}
++
++/**
++FineWine: Direct3D 11 allows x / y to be x * (1 / y), for `precise` too (functional specification
++3.1.3.2). A division without that permission is rounded correctly by Metal, which takes 20 to 30
++instructions more. Unity's shader model 4.0 shaders lack it, they declare no refactoringAllowed.
++What another pass may compare for equality keeps the exact division: the position, made before the
++rasterizer, and the depth of a pixel shader that writes it.
++*/
++llvm::Value *
++Converter::CreateDivision(llvm::Value *LHS, llvm::Value *RHS) {
++  auto Division = ir.CreateFDiv(LHS, RHS);
++  bool ColorOnly = ctx.shader_type == microsoft::D3D10_SB_PIXEL_SHADER && !res.depth_output_reg;
++  if (ColorOnly || ctx.shader_type == microsoft::D3D11_SB_COMPUTE_SHADER) {
++    if (auto Inst = llvm::dyn_cast<llvm::Instruction>(Division))
++      Inst->setHasAllowReciprocal(true);
++  }
++  return Division;
+ }
+ 
+ std::unique_ptr<llvm::IRBuilder<>::FastMathFlagGuard>
+diff --git a/src/airconv/nt/dxbc_converter_base.hpp b/src/airconv/nt/dxbc_converter_base.hpp
+--- a/src/airconv/nt/dxbc_converter_base.hpp
++++ b/src/airconv/nt/dxbc_converter_base.hpp
+@@ -515,6 +515,8 @@
+ 
+   [[nodiscard]]
+   std::unique_ptr<llvm::IRBuilder<>::FastMathFlagGuard> UseFastMath(bool OptOut);
++
++  llvm::Value *CreateDivision(llvm::Value *LHS, llvm::Value *RHS);
+ 
+   bool
+   IsConstantZero(llvm::Value *Value) const {
+diff --git a/src/dxmt/dxmt_shader_cache.hpp b/src/dxmt/dxmt_shader_cache.hpp
+--- a/src/dxmt/dxmt_shader_cache.hpp
++++ b/src/dxmt/dxmt_shader_cache.hpp
+@@ -7,7 +7,7 @@
+ 
+ // FineWine: its patches change what airconv makes, so shaders cached by a build without them
+ // (or with fewer of them) must not be used: the last two digits count those patches
+-constexpr int kDXMTShaderCacheVersion = AIRCONV_VERSION * 100 + 3;
++constexpr int kDXMTShaderCacheVersion = AIRCONV_VERSION * 100 + 4;
+ 
+ class ShaderCache {
+ public:
