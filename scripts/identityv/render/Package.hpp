@@ -1,12 +1,13 @@
 // Runner for optional external packages. An occlusion package turns depth into a factor for every pixel
 // and applies it in a second step. A picture package reads color and depth and changes the picture in its
-// last step. package.py stages the files and a flat index, which PackageIndex.hpp reads. Anything
-// unexpected leaves the package out.
+// last step, and a material package does the same with the camera of the frame. package.py stages the
+// files and a flat index, which PackageIndex.hpp reads. Anything unexpected leaves the package out.
 #pragma once
 #include "EffectTime.hpp"
 #include "MatchLog.hpp"
 #include "Metal.hpp"
 #include "PackageIndex.hpp"
+#include "SceneView.hpp"
 #include "log/log.hpp"
 #include "util_string.hpp"
 #include <algorithm>
@@ -27,13 +28,15 @@ class ExternalPackage {
   struct Frame {
     int32_t back[2], grid[2], corner[2];
     float cell, blend, fade[2];
-    float hold, light, color; // From here on for picture packages.
+    float hold, light, color; // From here on for packages that change the picture.
     uint32_t linear, left, unused;
+    SceneView camera; // Only a material package gets this part.
   };
-  static_assert(sizeof(Frame) == 64);
+  static_assert(sizeof(Frame) == 128 && offsetof(Frame, camera) == 64);
 
   const wchar_t *const variable;
   const std::string name;
+  const uint32_t kind;
   std::atomic_int stage{Unused};
   PackageIndex index;
   WMT::Reference<WMT::Library> library;
@@ -91,11 +94,13 @@ class ExternalPackage {
     return false;
   }
 
+  uint32_t length() const { return kind == 2 ? sizeof(Frame) : offsetof(Frame, camera); }
+
   // Returns the reason for a refusal.
   std::string read(WMT::Device device) {
     auto pool = WMT::MakeAutoreleasePool();
     std::vector<char> code, weights;
-    if (auto reason = index.read(code, weights); !reason.empty()) return reason;
+    if (auto reason = index.read(kind, code, weights); !reason.empty()) return reason;
     WMT::Reference<WMT::Error> error;
     library = device.newLibrary(code.data(), code.size(), error);
     if (!library) return "the library cannot be loaded";
@@ -137,13 +142,13 @@ class ExternalPackage {
     width = height = 0;
     auto grid = index.layout(w, h);
     if (!grid.columns) return false;
-    frame = {{int32_t(w), int32_t(h)}, {int32_t(grid.columns), int32_t(grid.rows)}, {grid.left, grid.top}, grid.cell, 1, {index.header.fade[0], index.header.fade[1]}, 0, 0, 0, 0, 0, 0};
+    frame = {{int32_t(w), int32_t(h)}, {int32_t(grid.columns), int32_t(grid.rows)}, {grid.left, grid.top}, grid.cell, 1, {index.header.fade[0], index.header.fade[1]}, 0, 0, 0, 0, 0, 0, {}};
     time = {};
     dirty = true;
     for (size_t i = 0; i < index.buffers.size(); ++i)
       if (!(buffers[i] = buffer(device, index.buffers[i].length(grid.columns, grid.rows)))) return give("no memory for its buffers");
     factor = nullptr;
-    if (!index.header.kind && !(factor = map(device, w, h))) return give("no memory for its factor map");
+    if (!kind && !(factor = map(device, w, h))) return give("no memory for its factor map");
 
     size_t count = 1;
     for (auto &pass : index.passes) count += 3 + pass.buffers + pass.textures;
@@ -161,7 +166,7 @@ class ExternalPackage {
     std::array<uint32_t, 31> bound, seen;
     bound.fill(~0u);
     seen.fill(~0u);
-    bytes(&frame, sizeof(frame), 0);
+    bytes(&frame, length(), 0);
     for (size_t i = 0; i < index.passes.size(); ++i) {
       auto &pass = index.passes[i];
       if (!i || pipelines[i] != pipelines[i-1] || !std::equal(pass.threads, pass.threads+3, index.passes[i-1].threads)) {
@@ -197,9 +202,12 @@ class ExternalPackage {
   }
 
 public:
-  ExternalPackage(const wchar_t *variable, const char *name) : variable(variable), name(name) {}
+  ExternalPackage(const wchar_t *variable, const char *name, uint32_t kind) : variable(variable), name(name), kind(kind) {}
 
   bool ready() const { return stage == Ready; }
+
+  // The package is left out of this frame. The next one with it starts from nothing.
+  void rest() { time.rest(); }
 
   // Called on the thread that also watches the settings, so no frame waits for it.
   void load(WMT::Device device) {
@@ -215,6 +223,7 @@ public:
     float strength = 1;            // Of the factor.
     float light = -1, color = -1;  // Of a changed picture. Below 0 the package decides.
     bool split = false;            // The left half stays as it is.
+    SceneView camera{};
   };
 
   // Returns false if the package cannot serve this target. `wait` and `update` get each encoder.
@@ -222,8 +231,8 @@ public:
   bool run(WMT::Device device, WMT::CommandBuffer buffer, WMT::Texture depth, WMT::Texture target, uint32_t w, uint32_t h,
            const Settings &settings, Wait &&wait, Update &&update) {
     if (stage != Ready) return false;
-    auto kind = format(target.pixelFormat());
-    if (kind < 0 || !resize(device, w, h)) {
+    auto pixels = format(target.pixelFormat());
+    if (pixels < 0 || !resize(device, w, h)) {
       if (stage == Ready && !std::exchange(announced, true)) Logger::warn(str::format("IDV ", name, " package skips ", w, "x", h));
       return false;
     }
@@ -235,8 +244,9 @@ public:
     frame.hold = step.hold;
     frame.light = step.share*settings.strength*(settings.light < 0 ? index.header.light : settings.light);
     frame.color = step.share*settings.strength*(settings.color < 0 ? index.header.color : settings.color);
-    frame.linear = kind > 1;
+    frame.linear = pixels > 1;
     frame.left = settings.split ? w/2 : 0;
+    frame.camera = settings.camera;
 
     if (std::exchange(dirty, false)) {
       auto pass = buffer.blitCommandEncoder();
@@ -264,9 +274,9 @@ public:
     auto pass = buffer.renderCommandEncoder(info);
     wait([&](auto &&fence) { pass.waitForFence(fence, WMTRenderStageFragment); });
     pass.setViewport({0, 0, double(w), double(h), 0, 1});
-    pass.setRenderPipelineState(apply[kind]);
+    pass.setRenderPipelineState(apply[pixels]);
     auto &header = index.header;
-    if (header.kind) pass.setFragmentBytes(&frame, sizeof(frame), 0);
+    if (kind) pass.setFragmentBytes(&frame, length(), 0);
     else {
       struct { float strength; uint32_t linear; float glow[2]; uint32_t left, unused; } factors{
           settings.strength, frame.linear, {header.glow[0], header.glow[1]}, frame.left, 0};

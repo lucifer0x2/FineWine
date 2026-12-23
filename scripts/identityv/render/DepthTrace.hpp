@@ -136,7 +136,7 @@ public:
     }
     append(e, true);
 #if __has_include("CameraTrace.hpp")
-    if (camera.on && e.write && e.format == 45) camera.draw(e.depth, e.width, e.height, state.ShaderStages[PipelineStage::Vertex]);
+    if (e.write && e.format == 45 && camera.on()) camera.draw(e.depth, e.width, e.height, state.ShaderStages[PipelineStage::Vertex]);
 #endif
   }
 
@@ -149,7 +149,7 @@ public:
 #endif
   void reset() {
 #if __has_include("CameraTrace.hpp")
-    if (camera.on) camera.next();
+    if (camera.on()) camera.next();
 #endif
     applied = 0;
 #if __has_include("SsaoMatch.hpp") && __has_include("MatchLog.hpp")

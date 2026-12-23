@@ -1,4 +1,4 @@
-// The flat index that package.py writes for an optional external occlusion or picture package, and
+// The flat index that package.py writes for an optional external occlusion, picture or material package, and
 // the only place that reads files. Every number is checked before anyone uses it. The sums find damaged
 // files. They are no protection against intent, package.py checks the real digests.
 #pragma once
@@ -18,7 +18,7 @@ struct PackageIndex {
     char magic[4];
     uint32_t format;
     char version[16];
-    uint32_t kind; // 0 makes a factor for every pixel, 1 changes the picture in its last step.
+    uint32_t kind; // 0 makes a factor for every pixel, 1 changes the picture in its last step, 2 too, with the camera.
     uint32_t passes, buffers, numbers;
     uint32_t code, weights; // File sizes in bytes.
     uint64_t codeSum, weightsSum;
@@ -117,14 +117,15 @@ struct PackageIndex {
   }
 
   // Fills the index and both files. Returns the reason for a refusal, or nothing.
-  std::string read(std::vector<char> &code, std::vector<char> &weights) {
+  std::string read(uint32_t kind, std::vector<char> &code, std::vector<char> &weights) {
     std::vector<char> raw;
     if (!file(folder + L"\\index.bin", 1 << 16, raw)) return "no index";
     if (raw.size() < sizeof(Header)+8) return "the index is cut short";
     uint64_t total;
     std::memcpy(&total, raw.data()+raw.size()-8, 8);
     std::memcpy(&header, raw.data(), sizeof(Header));
-    if (std::memcmp(header.magic, "IDVO", 4) || header.format != 2 || header.kind > 1) return "unknown format";
+    if (std::memcmp(header.magic, "IDVO", 4) || header.format != 2 || header.kind > 2) return "unknown format";
+    if (header.kind != kind) return "it is a package of another kind";
     if (!within(header.passes, 1, 64) || !within(header.buffers, 1, 32) || header.numbers > 64 || raw.size() !=
         sizeof(Header) + header.buffers*sizeof(Buffer) + header.passes*sizeof(Pass) + header.numbers*sizeof(float) + 8) return "the index has a wrong size";
     if (total != sum(raw.data(), raw.size()-8)) return "the index is damaged";

@@ -1,4 +1,4 @@
-"""Staging of external occlusion and picture packages, with made-up data in temporary folders. No Wine, no GPU."""
+"""Staging of external occlusion, picture and material packages, with made-up data in temporary folders. No Wine, no GPU."""
 import copy
 import hashlib
 import importlib.util
@@ -42,6 +42,7 @@ PICTURE = {k: v for k, v in MANIFEST.items() if k not in ("glow", "passes", "tex
         MANIFEST["passes"][1],
     ],
 }
+MATERIAL = PICTURE | {"kind": "material", "version": "0.3", "halvings": 0, "strength": {"light": 0.7, "color": 0.25}}
 SYSTEM = (26, 5)
 OCCLUSION = package.place("occlusion")
 # Reads an index with the header that the renderer compiles, and prints what it understood.
@@ -53,10 +54,10 @@ int main(int count, char **arguments) {
   dxmt::PackageIndex i; std::vector<char> code, weights;
   if (count > 1) { puts(dxmt::EffectSettings::parse(arguments[1]).describe().c_str()); return 0; }
   if (!i.locate(L"DXMT_IDV_OCCLUSION")) { puts("not set"); return 0; }
-  auto reason = i.read(code, weights);
+  auto reason = i.read(atoi(getenv("KIND")), code, weights);
   if (!reason.empty()) { puts(reason.c_str()); return 0; }
   if (i.header.kind) {
-    printf("picture %s %zu %u %g %g %g | %zu %g | %u %u %u %u | %u\\n", i.header.version, i.passes.size(), i.passes[0].texture[0].id, i.header.halvings, i.header.light, i.header.color,
+    printf("%s %s %zu %u %g %g %g | %zu %g | %u %u %u %u | %u\\n", i.header.kind == 1 ? "picture" : "material", i.header.version, i.passes.size(), i.passes[0].texture[0].id, i.header.halvings, i.header.light, i.header.color,
            i.numbers.size(), i.numbers[1], i.header.drawBuffers, i.header.drawBuffer[1].slot, i.header.drawBuffer[1].id, i.header.drawTextures, i.passes[0].buffer[1].id);
     return 0;
   }
@@ -113,7 +114,7 @@ class Staging(unittest.TestCase):
         self.source, self.runtime = root / "package", root / "Runtime"
         self.source.mkdir()
         self.runtime.mkdir()
-        self.original = {"id": "example", "environment": {"DXMT_IDV_DEPTH": "flow"}, "graphics": {"dxmt": {"externalPackages": "v2"}}}
+        self.original = {"id": "example", "environment": {"DXMT_IDV_DEPTH": "flow"}, "graphics": {"dxmt": {"externalPackages": "v2", "materialPackages": "v1"}}}
         (self.runtime / "runtime.json").write_text(json.dumps(self.original))
         self.write(MANIFEST)
 
@@ -131,8 +132,8 @@ class Staging(unittest.TestCase):
         self.assertEqual(self.data(), self.original)
         self.assertFalse((self.runtime / OCCLUSION).exists())
 
-    def probe(self, kind="occlusion"):
-        return subprocess.run([Path(self.tools.name) / "probe"], env={"DXMT_IDV_OCCLUSION": str(self.runtime / package.place(kind))},
+    def probe(self, kind="occlusion", wanted=None):
+        return subprocess.run([Path(self.tools.name) / "probe"], env={"DXMT_IDV_OCCLUSION": str(self.runtime / package.place(kind)), "KIND": str(package.KINDS.index(wanted or kind))},
                               capture_output=True, text=True, check=True).stdout.strip()
 
     def test_stage_and_remove(self):
@@ -164,14 +165,43 @@ class Staging(unittest.TestCase):
         package.remove(self.runtime, ["picture"])
         self.assertEqual(self.data(), self.original)
 
+    def test_material_beside_the_others(self):
+        for manifest in (MANIFEST, PICTURE, MATERIAL):
+            self.write(manifest)
+            kind, version = package.stage(self.source, self.runtime, system=SYSTEM)
+        self.assertEqual((kind, version), ("material", "0.3"))
+        self.assertEqual(self.data()["environment"], {
+            "DXMT_IDV_DEPTH": "flow", "DXMT_IDV_CONTROL": "${prefix}/drive_c/idv-effects.txt", "DXMT_IDV_OCCLUSION": "${root}/share/finewine/idv-occlusion",
+            "DXMT_IDV_PICTURE": "${root}/share/finewine/idv-picture", "DXMT_IDV_MATERIAL": "${root}/share/finewine/idv-material"})
+        self.assertEqual(self.probe("material"), "material 0.3 2 2 0 0.7 0.25 | 2 -3 | 2 3 3 1 | 3")
+        self.assertTrue(self.probe("picture").startswith("picture 0.2 "))
+        for kind, wanted in (("material", "picture"), ("picture", "material"), ("occlusion", "material"), ("material", "occlusion")):
+            self.assertEqual(self.probe(kind, wanted), "it is a package of another kind")
+        package.remove(self.runtime, ["occlusion", "picture"])
+        self.assertEqual(self.data()["environment"], {
+            "DXMT_IDV_DEPTH": "flow", "DXMT_IDV_CONTROL": "${prefix}/drive_c/idv-effects.txt", "DXMT_IDV_MATERIAL": "${root}/share/finewine/idv-material"})
+        package.remove(self.runtime)
+        self.assertEqual(self.data(), self.original)
+
+    def test_material_needs_a_newer_renderer(self):
+        del self.original["graphics"]["dxmt"]["materialPackages"]
+        (self.runtime / "runtime.json").write_text(json.dumps(self.original))
+        self.write(MATERIAL)
+        self.refused("cannot take a material package")
+        self.assertFalse((self.runtime / package.place("material")).exists())
+        self.write(PICTURE)
+        self.assertEqual(package.stage(self.source, self.runtime, system=SYSTEM)[0], "picture")
+
     def test_settings_file(self):
         def read(text):
             return subprocess.run([Path(self.tools.name) / "probe", text], capture_output=True, text=True, check=True).stdout.strip()
-        default = "picture=on light=default color=default split=off occlusion=package"
-        for text in ("", "nonsense", "light = 101", "light = -5", "light = 8x", "picture = maybe", "# picture = off", "light =", "= 5", "color == 5", "\\0\\1"):
+        default = "picture=on light=default color=default split=off occlusion=package material=on relief=default tone=default"
+        for text in ("", "nonsense", "light = 101", "light = -5", "light = 8x", "picture = maybe", "# picture = off", "light =", "= 5", "color == 5", "material = package", "relief = 1000", "tone = on", "Material = off", "\\0\\1"):
             self.assertEqual(read(text), default, text)
         self.assertEqual(read("picture=off\r\n light = 60 # less\n\ncolor=0\nsplit = on\nocclusion = nnao\nlight = 700"),
-                         "picture=off light=60% color=0% split=on occlusion=nnao")
+                         "picture=off light=60% color=0% split=on occlusion=nnao material=on relief=default tone=default")
+        self.assertEqual(read("material = off\nrelief = 45\n\ttone=100 \nlight = 5"),
+                         "picture=on light=5% color=default split=off occlusion=package material=off relief=45% tone=100%")
 
     def test_damaged_files_are_refused(self):
         for name in FILES:
@@ -214,9 +244,10 @@ class Staging(unittest.TestCase):
                 (["numbers"], [{"name": "a", "value": 0}]*65, "too many"), (["draw", "buffers", 0, "name"], "y", "unknown"), (["draw", "buffers", 0, "index"], 0, "Buffers"),
                 (["draw", "textures", 0, "name"], "color", "unknown"), (["passes", 0, "textures", 0, "name"], "factor", "unknown"),
                 (["textures"], MANIFEST["textures"], "factor map"), (["buffers", 0, "name"], "numbers", "buffer list")):
-            with self.subTest(path=path, value=value):
-                self.write(change(path, value, PICTURE))
-                self.refused(words)
+            for start in (PICTURE, MATERIAL):
+                with self.subTest(kind=start["kind"], path=path, value=value):
+                    self.write(change(path, value, start))
+                    self.refused(words)
 
     def test_private_needs_a_word(self):
         self.write({**MANIFEST, "use": "private"})
@@ -256,7 +287,7 @@ class Staging(unittest.TestCase):
         package.stage(self.source, self.runtime, system=SYSTEM)
         good = (place / "index.bin").read_bytes()[:-8]
         first = 168 + 2*16  # Header and two buffers.
-        for at, value in ((24, 2), (28, 0), (32, 40), (36, 65), (64, 0), (72, 0), (76, 8), (100, 0x7fc00000), (96, 0xff800000), (108, 5), (144, 3), (152, 2), (168+4, 9), (168+16+12, 0), (168+16+8, 99),
+        for at, value in ((24, 3), (28, 0), (32, 40), (36, 65), (64, 0), (72, 0), (76, 8), (100, 0x7fc00000), (96, 0xff800000), (108, 5), (144, 3), (152, 2), (168+4, 9), (168+16+12, 0), (168+16+8, 99),
                           (first+32, 3), (first+40, 0), (first+52, 4096), (first+64, 9), (first+100, 7), (first+104, 0), (first+108, 4),
                           (first+152, 3), (first+160, 2)):
             with self.subTest(at=at):

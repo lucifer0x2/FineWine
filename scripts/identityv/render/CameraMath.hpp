@@ -1,6 +1,7 @@
 // Tells camera matrices from other numbers, by their shape alone. Points are columns: clip = M * point, and the
 // rows of M are called x, y, z and w. No Windows, no Metal, so the tests can run it on made-up matrices.
 #pragma once
+#include "SceneView.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -124,6 +125,25 @@ inline Pose pose(const Matrix &m, const Lens &lens) {
     p.eye[i] = -(right*tx + p.up[i]*ty + p.forward[i]*w[3]/s)/s;
   }
   return p;
+}
+
+// The same for a package. Taking the jitter out of x and y is a shift of forward.
+inline SceneView sight(const Matrix &m, const Lens &lens, double metre) {
+  const auto p = pose(m, lens);
+  const double *w = m.m[3], s = lens.scale;
+  SceneView v;
+  for (int i = 0; i < 3; ++i) {
+    const double right = (m.m[0][i] - lens.jitterX*w[i])/(lens.fx*lens.fx*s), up = p.up[i]/lens.fy;
+    v.eye[i] = float(p.eye[i]);
+    v.right[i] = float(right);
+    v.up[i] = float(up);
+    v.forward[i] = float(p.forward[i] - lens.jitterX*right - lens.jitterY*up);
+  }
+  v.metre = float(metre);
+  v.a = float(lens.a);
+  v.b = float(lens.b/s);
+  v.valid = 1;
+  return v;
 }
 
 // The same camera up to the last digits. Shifts may differ a little more, because they lose digits far from the origin.

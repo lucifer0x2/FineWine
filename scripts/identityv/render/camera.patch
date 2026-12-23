@@ -6,7 +6,7 @@
 -    if (!m_parent->IsTraced() && pDesc->Usage == D3D11_USAGE_DYNAMIC)
 +    // Reading write-combined memory is slow, and the camera is read from constant buffers.
 +    if (!m_parent->IsTraced() && pDesc->Usage == D3D11_USAGE_DYNAMIC &&
-+        !(m_parent->depthTrace.camera.on && (pDesc->BindFlags & D3D11_BIND_CONSTANT_BUFFER)))
++        !(m_parent->depthTrace.camera.possible && (pDesc->BindFlags & D3D11_BIND_CONSTANT_BUFFER)))
        flags.set(BufferAllocationFlag::CpuWriteCombined);
      // if (pDesc->Usage != D3D11_USAGE_DEFAULT)
 --- a/src/d3d11/d3d11_context_impl.cpp
@@ -14,17 +14,23 @@
 @@ -1239,4 +1239,6 @@ public:
            return;
          }
-+        if (device->depthTrace.camera.on && (desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) && GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
++        if (device->depthTrace.camera.on() && (desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) && GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
 +          device->depthTrace.camera.patch(dynamic, buffer_len, copy_offset, pSrcData, copy_len);
        }
        if (auto staging = GetStagingResource(pDstResource, DstSubresource); unlikely(staging)) {
-@@ -1307,4 +1309,13 @@ public:
+@@ -1303,8 +1305,17 @@
+       rs->IsScissorEnabled(), [&](auto color, auto view, auto depth, auto pipeline, auto request) {
+         InvalidateCurrentPass(true);
+-        EmitOP([color, view, depth, pipeline, request](ArgumentEncodingContext &ctx) mutable {
+-          ctx.ssao(color, view, depth, pipeline, request);
++        EmitOP([color, view, depth, pipeline, request, camera = device->depthTrace.camera.view()](ArgumentEncodingContext &ctx) mutable {
++          ctx.ssao(color, view, depth, pipeline, request, camera);
          });
        });
-+    if (!device->depthTrace.camera.on || !device->depthTrace.camera.found()) return;
++    if (!device->depthTrace.camera.found()) return;
 +    auto &queue = device->GetDXMTDevice().queue();
 +    camera::Job job;
-+    auto depth = device->depthTrace.camera.take(job, queue.CurrentSeqId(), queue.CoherentSeqId());
++    auto depth = device->depthTrace.camera.take(job, queue.CurrentSeqId());
 +    if (!depth) return;
 +    InvalidateCurrentPass(true);
 +    EmitOP([depth = std::move(depth), job = std::move(job)](ArgumentEncodingContext &ctx) mutable {
@@ -101,7 +107,7 @@
    SignalEvent,
 @@ -672,4 +674,5 @@ public:
    void ssao(Rc<Texture> &target, uint64_t view, Rc<Texture> &depth,
-             WMT::RenderPipelineState pipeline, uint32_t request);
+             WMT::RenderPipelineState pipeline, uint32_t request, const SceneView &camera = {});
 +  void camera(Rc<Texture> &depth, camera::Job &&job);
    void present(Rc<Texture> &texture, Rc<Presenter> &presenter, double after, DXMTPresentMetadata metadata);
  

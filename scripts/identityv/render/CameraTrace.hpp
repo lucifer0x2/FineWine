@@ -1,10 +1,12 @@
-// Reads the game's camera out of the constant buffers and proves it, for the log only. DXMT_IDV_CAMERA=v1 turns it on,
-// "every" also logs the camera of every frame, for tests with a known camera. The picture stays as it is.
+// Reads the game's camera out of the constant buffers, proves it on depth and hands it to the external package that asks
+// for it. Runs when there is such a package (DXMT_IDV_MATERIAL), or for the log alone with DXMT_IDV_CAMERA=v1. Only that
+// variable turns the lines in the log on, "every" also logs the camera of every frame, for tests with a known camera.
 // Nothing of an object is logged, neither its matrix nor its place.
 #pragma once
 #include "CameraPass.hpp"
 #include "dxmt_dynamic.hpp"
 #include "util_env.hpp"
+#include <cstdlib>
 #include <deque>
 #include <unordered_map>
 
@@ -13,8 +15,10 @@ namespace dxmt {
 class CameraTrace {
   using Finder = camera::Finder;
   const std::string setting = env::getEnvVar("DXMT_IDV_CAMERA");
+  const bool log = !setting.empty(), asked = !env::getEnvVar("DXMT_IDV_MATERIAL").empty();
+  const double metre = units(env::getEnvVar("DXMT_IDV_METRE"));
   struct Patch { const void *memory; std::vector<char> data; };
-  struct Sent { int slot; uint64_t seq; unsigned search, chosen, known; };
+  struct Sent { int slot; uint64_t seq; unsigned search, chosen, known; bool end; };
   struct Past { std::array<Finder::Camera, Finder::choices> cameras; uint64_t frame = 0; };
 
   Finder finder;
@@ -23,15 +27,24 @@ class CameraTrace {
   std::unordered_map<const void *, Patch> patches; // Contents that only the GPU has, see patch().
   std::array<uint64_t, 4> scenes{}; // Depth textures that matched lately.
   std::deque<Sent> sent;
-  std::array<Past, 2> past;         // The frame before and the one before that.
+  std::array<Past, 2> past, kept;   // This frame and the one before. The same for the one whose depth the GPU still has.
   std::array<char, camera::Probe::slots> busy{};
   Rc<Texture> depth;
-  uint64_t frame = 0;
+  SceneView sight;
+  uint64_t frame = 0, seen = 0;     // `seen` is the last frame with a scene.
   unsigned index = 0, expected = 0, tries = 0, search = 0, sizeW = 0, sizeH = 0;
   double nextSearch = 0, nextLine = 0, nextFailure = 0;
   bool open = false, matched = false, partly = false;
 
   static double seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+  static double units(const std::string &text) { // The game's units in one metre.
+    const double v = std::strtod(text.c_str(), nullptr);
+    return v >= 1e-3 && v <= 1e5 ? v : 10;
+  }
+
+  template<class Text>
+  void say(Text &&text) const { if (log) Logger::info(text()); }
 
   template<class Buffer>
   const char *contents(Buffer &dynamic) {
@@ -44,60 +57,103 @@ class CameraTrace {
   }
 
   void line(const Finder::Camera &c, double now) {
-    if (setting != "every" && now < nextLine) return;
+    if (!log || (setting != "every" && now < nextLine)) return;
     nextLine = now + .5;
     auto p = camera::pose(c.matrix, c.lens);
-    Logger::info(std::format("IDV camera f={} eye {:.4f} {:.4f} {:.4f} forward {:.5f} {:.5f} {:.5f} up {:.5f} {:.5f} {:.5f} FOV {:.3f} near {:.4g} far {:.5g} jitter {:.2f} {:.2f} px, {} of {} draws",
+    Logger::info(std::format("IDV camera f={} eye {:.4f} {:.4f} {:.4f} forward {:.5f} {:.5f} {:.5f} up {:.5f} {:.5f} {:.5f} FOV {:.3f} near {:.4g} far {:.5g} jitter {:.2f} {:.2f} px, {} of {} draws{}",
         frame, p.eye[0], p.eye[1], p.eye[2], p.forward[0], p.forward[1], p.forward[2], p.up[0], p.up[1], p.up[2], c.lens.degrees(), c.lens.nearest(), c.lens.farthest(),
-        c.lens.jitterX*sizeW/2, c.lens.jitterY*sizeH/2, c.votes, finder.draws()));
+        c.lens.jitterX*sizeW/2, c.lens.jitterY*sizeH/2, c.votes, finder.draws(), check.settled() ? ", certain" : check.usable() ? ", usable" : ""));
   }
 
   // Results whose command buffer is done, in order.
   void collect(uint64_t done, double now) {
+    const bool before = check.usable();
     while (!sent.empty() && sent.front().seq <= done) {
       auto s = sent.front();
       sent.pop_front();
       busy[s.slot] = 0;
       auto results = probe->memory[s.slot].load();
       if (!results || s.search != search) continue; // Of choices that are gone.
-      check.add(results, s.chosen, s.known);
+      check.add(results, s.chosen, s.known, s.end, s.chosen == finder.main());
+      auto &m = check.medians();
+      if (setting == "every") Logger::info(std::format("IDV camera checked, moves {:.2f} px, own {:.5f}% none {:.5f}% late {:.5f}% beside {:.5f}%{}", m.shift, 100*m.own, 100*m.none, 100*m.late, 100*m.beside, s.end ? ", end of a round" : ""));
       if (auto k = check.best(finder.main(), s.known); k != finder.main()) {
-        Logger::info(std::format("IDV camera changed from choice {} to {}, median error {:.4f}% to {:.4f}%: {}", finder.main(), k, 100*check.error(finder.main()), 100*check.error(k), finder.describe(k)));
+        say([&] { return std::format("IDV camera changed from choice {} to {}: {}", finder.main(), k, finder.describe(k)); });
         finder.prefer(k);
+        check.restart();
       } else if (check.settled() && finder.known() > 1) {
-        Logger::info("IDV camera settled: " + finder.describe(k));
         finder.settle();
-        renew();
+        renumber();
       }
     }
-    for (auto &text : check.lines(now)) Logger::info("IDV camera check, " + text);
+    if (check.usable() != before) say([&] { return before ? "IDV camera in doubt" : "IDV camera usable: " + finder.describe(finder.main()); });
+    if (log) for (auto &text : check.lines(now)) Logger::info("IDV camera check, " + text);
   }
 
-  void renew() { // The numbers of the choices have changed.
+  void renumber() { // The numbers of the choices have changed.
     ++search;
-    check.restart();
-    past = {};
+    past = kept = {};
   }
 
-  void fill(camera::Job &job, unsigned at, const camera::Matrix &to, const camera::Matrix &from, const camera::Lens &lens) {
-    camera::Matrix back;
-    if (!camera::invert(from, back)) return;
-    const auto move = to*back;
-    for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) job.frame.move[at][c*4+r] = float(move.m[r][c]);
-    job.frame.lens[at][0] = float(lens.a);
-    job.frame.lens[at][1] = float(lens.b);
-    job.frame.lens[at][2] = 1;
+  // Reads the cameras of this frame once its scene is complete.
+  void look(uint64_t done) {
+    const double now = seconds();
+    if (!probe) {
+      probe = std::make_shared<camera::Probe>();
+      say([&] { return std::string("IDV camera: reads the vertex stage's constant buffers of draws into the scene's depth, ") + (asked ? "logs the camera and hands it to a package" : "logs the camera only"); });
+    }
+    collect(done, now);
+    // After a loading screen or a menu the same place in memory may mean something else.
+    const bool other = std::exchange(seen, frame)+30 < frame;
+    if (check.failed() || (other && !finder.searching())) {
+      say([&] { return (other ? "IDV camera: another scene, searching again after " : "IDV camera does not fit the picture, searching again after ") + finder.describe(finder.main()); });
+      renumber();
+      check.restart();
+      finder.restart();
+      open = false;
+      nextSearch = other ? 0 : now + 2;
+    }
+    std::rotate(past.begin(), past.end()-1, past.end());
+    past[0] = {{}, frame};
+    auto &cameras = past[0].cameras;
+    if (open) {
+      const bool searched = finder.searching();
+      bool fresh = false;
+      cameras = finder.end(fresh);
+      if (fresh) {
+        auto found = cameras;
+        renumber();
+        check.restart();
+        past[0] = {found, frame};
+        tries = 0;
+        for (unsigned k = 0; k < finder.known(); ++k) say([&] { return std::format("IDV camera choice {}: ", k) + finder.describe(k); });
+      } else if (searched && ++tries >= 3 && now > nextFailure) {
+        nextFailure = now + 10;
+        say([&] { return "IDV camera not found: " + finder.failure(); });
+      } else if (!searched && finder.searching()) {
+        check.restart();
+        say([&] { return "IDV camera lost, searching again"; });
+      }
+    }
+    sizeW = depth->width();
+    sizeH = depth->height();
+    auto &main = cameras[finder.main()];
+    if (!main.valid) return;
+    line(main, now);
+    if (asked && check.usable()) sight = camera::sight(main.matrix, main.lens, metre);
   }
 
 public:
-  const bool on = !setting.empty();
+  const bool possible = log || asked;
+  // A refused package needs no camera.
+  bool on() const { return log || (asked && !SceneView::unwanted.load(std::memory_order_relaxed)); }
 
   // Part of a constant buffer was replaced by a copy on the GPU, so the memory of the CPU is behind from here on.
   template<class Buffer>
   void patch(Buffer &dynamic, unsigned length, unsigned offset, const void *data, unsigned bytes) {
     auto now = contents(dynamic);
     if (!now || length > 65536 || offset+bytes > length) return;
-    if (!std::exchange(partly, true)) Logger::info("IDV camera: constant buffers are also changed in parts");
+    if (!std::exchange(partly, true)) say([] { return "IDV camera: constant buffers are also changed in parts"; });
     if (patches.size() > 256) patches.clear();
     Patch next{dynamic->immediateMappedMemory(), {now, now+length}};
     std::memcpy(next.data.data()+offset, data, bytes);
@@ -113,7 +169,7 @@ public:
       const double now = seconds();
       if (finder.searching() && now < nextSearch) return;
       if (finder.searching()) nextSearch = now + .5;
-      finder.begin(double(w)/h, tries % 3 == 2);
+      finder.begin(double(w)/h, tries % 3 == 2, 1); // SsaoMatch.hpp only takes a scene cleared to 1 and drawn with less.
       open = true;
     }
     if (index++ % stride || finder.draws() >= 2*Finder::sampled) return;
@@ -135,8 +191,9 @@ public:
     if (n) finder.draw({bound.data(), n});
   }
 
-  // The depth of this frame has been found, so the scene is complete.
-  void match(uint64_t z, const Rc<Texture> &texture) {
+  // The depth of this frame has been found, so the scene is complete. `done` is the last command buffer that has ended.
+  void match(uint64_t z, const Rc<Texture> &texture, uint64_t done) {
+    if (matched) return;
     if (std::find(scenes.begin(), scenes.end(), z) == scenes.end()) {
       std::rotate(scenes.begin(), scenes.end()-1, scenes.end());
       scenes[0] = z;
@@ -144,72 +201,46 @@ public:
     }
     matched = true;
     depth = texture;
+    look(done);
   }
-  bool waiting() const { return on && !matched; }
+  bool waiting() const { return on() && !matched; }
   bool found() const { return !!depth; }
+  // The camera of this frame for a package. Not valid unless CameraTrust.hpp allows it.
+  const SceneView &view() const { return sight; }
 
-  // Once a frame, right after the match. Hands out the work for the GPU, or nothing.
-  Rc<Texture> take(camera::Job &job, uint64_t seq, uint64_t done) {
+  // Once a frame, after the match. Hands out the work for the GPU, or nothing. Most frames need none.
+  Rc<Texture> take(camera::Job &job, uint64_t seq) {
     auto texture = std::move(depth);
     depth = nullptr;
-    if (!texture) return texture;
-    const double now = seconds();
-    if (!probe) {
-      probe = std::make_shared<camera::Probe>();
-      Logger::info("IDV camera: reads the vertex stage's constant buffers of draws into the scene's depth, logs the camera only");
-    }
-    collect(done, now);
-    if (check.failed()) {
-      Logger::info("IDV camera does not fit the picture, searching again: " + finder.describe(finder.main()));
-      renew();
-      finder.restart();
-      open = false;
-      nextSearch = now + 2;
-    }
-    std::array<Finder::Camera, Finder::choices> cameras;
-    bool fresh = false;
-    if (open) {
-      const bool searched = finder.searching();
-      cameras = finder.end(fresh);
-      if (fresh) {
-        renew();
-        tries = 0;
-        for (unsigned k = 0; k < finder.known(); ++k) Logger::info(std::format("IDV camera choice {}: ", k) + finder.describe(k));
-      } else if (searched && ++tries >= 3 && now > nextFailure) {
-        nextFailure = now + 10;
-        Logger::info("IDV camera not found: " + finder.failure());
-      } else if (!searched && finder.searching()) Logger::info("IDV camera lost, searching again");
-    }
     const unsigned main = finder.main();
-    if (cameras[main].valid) line(cameras[main], now);
-    sizeW = texture->width();
-    sizeH = texture->height();
+    const auto &now = past[0], &before = past[1];
+    if (!texture || !now.cameras[main].valid || !before.cameras[main].valid || before.frame+1 != frame) return nullptr;
+    using camera::Trust;
+    const uint64_t age = kept[0].cameras[main].valid && kept[1].cameras[main].valid ? frame-kept[0].frame : ~0ull; // Since the round began.
+    const bool closely = check.closely();
     job.probe = probe;
     job.frame.size[0] = sizeW, job.frame.size[1] = sizeH;
     job.frame.grid[0] = camera::gridW, job.frame.grid[1] = camera::gridH;
-    const auto &before = past[0], &earlier = past[1];
-    // Every second frame is checked against the one before it. That is plenty and costs half.
-    if (frame%2 == 0 && cameras[main].valid && before.frame+1 == frame && before.cameras[main].valid && earlier.frame+2 == frame && earlier.cameras[main].valid) {
+    job.keep = age >= (closely ? Trust::round : check.period());
+    auto slot = std::find(busy.begin(), busy.end(), 0);
+    if ((closely ? age <= Trust::round : age == Trust::round) && slot != busy.end()) {
       for (unsigned k = 0; k < finder.known(); ++k)
-        if (cameras[k].valid && before.cameras[k].valid) fill(job, k, cameras[k].matrix, before.cameras[k].matrix, cameras[k].lens);
-      const auto &lens = cameras[main].lens;
-      fill(job, Finder::choices, cameras[main].matrix, cameras[main].matrix, lens);
-      fill(job, Finder::choices+1, before.cameras[main].matrix, earlier.cameras[main].matrix, lens);
-      auto beside = cameras[main].matrix;
-      for (int c = 0; c < 4; ++c) {
-        beside.m[0][c] += std::sqrt(2.)/sizeW*beside.m[3][c];
-        beside.m[1][c] += std::sqrt(2.)/sizeH*beside.m[3][c];
+        if (now.cameras[k].valid && kept[0].cameras[k].valid) job.fill(k, now.cameras[k].matrix, kept[0].cameras[k].matrix, now.cameras[k].lens);
+      const auto &c = now.cameras[main];
+      job.fill(Finder::choices, c.matrix, c.matrix, c.lens);
+      job.fill(Finder::choices+1, before.cameras[main].matrix, kept[1].cameras[main].matrix, c.lens);
+      auto beside = c.matrix;
+      for (int i = 0; i < 4; ++i) {
+        beside.m[0][i] += std::sqrt(2.)/sizeW*beside.m[3][i];
+        beside.m[1][i] += std::sqrt(2.)/sizeH*beside.m[3][i];
       }
-      fill(job, Finder::choices+2, beside, before.cameras[main].matrix, lens);
-      auto slot = std::find(busy.begin(), busy.end(), 0);
-      if (slot != busy.end()) {
-        *slot = 1;
-        job.slot = int(slot-busy.begin());
-        sent.push_back({job.slot, seq, search, main, unsigned(finder.known())});
-      }
+      job.fill(Finder::choices+2, beside, kept[0].cameras[main].matrix, c.lens);
+      *slot = 1;
+      job.slot = int(slot-busy.begin());
+      sent.push_back({job.slot, seq, search, main, unsigned(finder.known()), age == Trust::round});
     }
-    past = {Past{cameras, frame}, past[0]};
-    return texture;
+    if (job.keep) kept = past;
+    return job.keep || job.slot >= 0 ? texture : nullptr;
   }
 
   // At the end of a frame, and when the frame is given up.
@@ -220,6 +251,7 @@ public:
     finder.forget();
     open = matched = false;
     depth = nullptr;
+    sight = {};
   }
 };
 

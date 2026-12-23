@@ -2,6 +2,7 @@
 // value means the default. Lines look like `light = 80`, everything after # is a comment.
 //   picture = on | off          light, color = 0 to 100      split = on | off
 //   occlusion = package | nnao
+//   material = on | off         relief, tone = 0 to 100
 #pragma once
 #include <string>
 #include <string_view>
@@ -9,8 +10,8 @@
 namespace dxmt {
 
 struct EffectSettings {
-  bool picture = true, split = false, nnao = false;
-  int light = -1, color = -1; // Percent. Below 0 the package decides.
+  bool picture = true, split = false, nnao = false, material = true;
+  int light = -1, color = -1, relief = -1, tone = -1; // Percent. Below 0 the package decides.
   bool operator==(const EffectSettings &) const = default;
 
   static EffectSettings parse(std::string_view text) {
@@ -40,6 +41,9 @@ struct EffectSettings {
       either("picture", out.picture, "on", "off");
       either("split", out.split, "on", "off");
       either("occlusion", out.nnao, "nnao", "package");
+      either("material", out.material, "on", "off");
+      percent("relief", out.relief);
+      percent("tone", out.tone);
       percent("light", out.light);
       percent("color", out.color);
     }
@@ -48,7 +52,8 @@ struct EffectSettings {
   std::string describe() const {
     auto share = [](int v) { return v < 0 ? std::string("default") : std::to_string(v)+"%"; };
     return std::string("picture=") + (picture ? "on" : "off") + " light=" + share(light) + " color=" + share(color) +
-        " split=" + (split ? "on" : "off") + " occlusion=" + (nnao ? "nnao" : "package");
+        " split=" + (split ? "on" : "off") + " occlusion=" + (nnao ? "nnao" : "package") +
+        " material=" + (material ? "on" : "off") + " relief=" + share(relief) + " tone=" + share(tone);
   }
 };
 

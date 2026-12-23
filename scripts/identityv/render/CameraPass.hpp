@@ -47,7 +47,19 @@ struct Job {
     float move[cases][16], lens[cases][4];
     uint32_t size[2], grid[2];
   } frame{};
-  int slot = -1; // Without one the frame only keeps its depth.
+  int slot = -1;     // Where the results of a check go. Without one there is no check.
+  bool keep = false; // Keeps the depth, for a check of the next frame.
+
+  // Case `at` moves points from the camera `from` to the camera `to`.
+  void fill(unsigned at, const Matrix &to, const Matrix &from, const Lens &lens) {
+    Matrix back;
+    if (!invert(from, back)) return;
+    const auto move = to*back;
+    for (int r = 0; r < 4; ++r) for (int c = 0; c < 4; ++c) frame.move[at][c*4+r] = float(move.m[r][c]);
+    frame.lens[at][0] = float(lens.a);
+    frame.lens[at][1] = float(lens.b);
+    frame.lens[at][2] = 1;
+  }
 };
 
 // Always encodes, since later passes wait for these fences. `wait` and `update` get the encoder.
@@ -94,7 +106,7 @@ void encode(WMT::Device device, WMT::Library library, WMT::CommandBuffer buffer,
         run(p.check, cases);
       }
     }
-    run(p.keep, 1);
+    if (job.keep) run(p.keep, 1);
   }
   update([&](auto &&fence) { pass.updateFence(fence); });
   pass.endEncoding();

@@ -139,7 +139,7 @@ public:
       entry.SRV->GetDesc(&desc);
       if (desc.Format != DXGI_FORMAT_R24_UNORM_X8_TYPELESS) return void(miss(IDV_MISS(View)));
 #if __has_include("CameraTrace.hpp")
-      if (camera.on) camera.match(z, entry.SRV->texture());
+      if (camera.on()) camera.match(z, entry.SRV->texture(), device.queue().CoherentSeqId());
       if (!request) return;
 #endif
       auto pso = pipeline(device, rt->pixelFormat(), (request >> 24) == 4 && !(request & (1u << 23)));

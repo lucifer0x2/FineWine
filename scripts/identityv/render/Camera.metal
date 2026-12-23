@@ -1,5 +1,5 @@
 // Checks a camera on real depth, see CameraCheck.hpp. `idv_camera_keep` keeps the depth of a sparse grid of points,
-// `idv_camera_check` moves them by one frame, and compares their distance with the depth found where they land.
+// `idv_camera_check` moves them to a later frame, and compares their distance with the depth found where they land.
 struct IdvCameraFrame {
     float4x4 move[7]; // Clip space of the last frame to that of this one.
     float4 lens[7];   // a and b of depth = a + b/distance, and 1 if this case counts.

@@ -47,8 +47,9 @@ public:
   unsigned main() const { return chosen; }
   size_t known() const { return hypotheses.size(); }
   void prefer(unsigned k) { chosen = k; }
-  void settle() { // The others have lost.
+  void settle() { // The others have lost. The draws of this frame may be counted already.
     hypotheses = {hypotheses[chosen]};
+    if (chosen < tracks.size()) tracks = {tracks[chosen]};
     chosen = 0;
   }
   void restart() { hypotheses.clear(); chosen = lost = 0; }
@@ -59,8 +60,10 @@ public:
     previous = {};
   }
 
-  void begin(double ratio, bool wide) {
+  // `depth` is 1 if nearer things have a smaller depth, -1 if they have a larger one, 0 if nobody knows.
+  void begin(double ratio, bool wide, int depth = 0) {
     aspect = ratio;
+    sense = depth;
     reach = wide ? 65536 : 4096;
     count = objects = distinct = agree = 0;
     common = {};
@@ -147,6 +150,7 @@ private:
   std::vector<Scan> seen; // Buffers already read in this frame.
   std::vector<Size> sizes;
   double aspect = 1;
+  int sense = 0;
   unsigned reach = 4096, count = 0, asked = 0, chosen = 0, lost = 0, best = 0, objects = 0, distinct = 0, agree = 0;
   Lens common{};
   Matrix previous{};
@@ -160,10 +164,12 @@ private:
     return std::abs(m.m[3][0]) + std::abs(m.m[3][1]) + std::abs(m.m[3][3]) + std::abs(m.m[0][1]) + std::abs(m.m[1][0]) + std::abs(m.m[0][3]) + std::abs(m.m[1][3]) < 1e-5;
   }
 
-  // The picture's own width to height. Cube maps, mirrors and matrices read the wrong way round have another.
-  bool shaped(const Lens &lens) const { return std::abs(lens.aspect()/aspect - 1) < .06; }
+  // The picture's own width to height. Cube maps, mirrors and matrices read the wrong way round have another. And depth
+  // that runs the way the depth test of the scene needs it, which a matrix read at a wrong offset often gets wrong.
+  bool shaped(const Lens &lens) const { return std::abs(lens.aspect()/aspect - 1) < .06 && (!sense || (lens.b < 0) == (sense > 0)); }
 
-  bool fits(const Matrix &m, Lens &lens) const { return perspective(m, lens) && std::abs(lens.scale-1) < 2e-3 && shaped(lens); }
+  // A projection alone is no camera. In another scene it may stand where the camera was.
+  bool fits(const Matrix &m, Lens &lens) const { return perspective(m, lens) && std::abs(lens.scale-1) < 2e-3 && shaped(lens) && !projection(m); }
 
   static bool combine(Kind kind, const Matrix &first, const Matrix &second, Matrix &out) {
     if (kind == Kind::Combined) return out = first, true;
@@ -226,6 +232,12 @@ private:
       const bool any = look(b, at, 0, false, f) || look(b, at, 1, false, f) || look(b, at, 2, false, f) || look(b, at, 0, true, f) || look(b, at, 1, true, f);
       if (any && (f.shape != Found::Rigid || rigids++ < 12)) out.push_back(f);
     }
+    // Two matrices cannot share memory, and a plain projection is no accident. What overlaps one was read at a wrong offset.
+    std::vector<unsigned> plain;
+    for (auto &f : out) if (f.shape == Found::Projection) plain.push_back(f.place.offset);
+    std::erase_if(out, [&](const Found &f) {
+      return f.shape == Found::Perspective && std::any_of(plain.begin(), plain.end(), [&](unsigned at) { return at < f.place.offset+64 && f.place.offset < at+64; });
+    });
   }
 
   void search(std::span<const Bound> bound) {

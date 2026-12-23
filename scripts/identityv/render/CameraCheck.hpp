@@ -1,97 +1,71 @@
-// Judges a found camera on real frames. Points of the last picture are moved by the camera to where they should be now,
-// and their distance is compared with what is there. Three controls get the same treatment: no motion, the motion of one
-// frame earlier, and the found one with every point a pixel off. Without them a small error would prove nothing. Keeps counts only. No Windows, no Metal.
+// Judges a found camera on real frames. Points of a picture up to eight frames ago are moved by the camera to where they
+// should be now, and their distance is compared with what is there. Three controls get the same treatment: no motion, the
+// motion of one frame earlier, and the found one with every point a pixel off. Without them a small error would prove
+// nothing. Keeps counts only. No Windows, no Metal.
 #pragma once
 #include "CameraFinder.hpp"
-#include <bit>
+#include "CameraTally.hpp"
+#include "CameraTrust.hpp"
 
 namespace dxmt::camera {
 
 constexpr unsigned gridW = 96, gridH = 54, gridPoints = gridW*gridH, cases = Finder::choices + 3;
 
-// What the GPU writes for every point and case: the relative error of the distance, or a code below 0, and how far the
-// point moved in pixels.
-struct Point { float error, shift; };
-constexpr float NoSurface = -1, OffScreen = -2, Hidden = -3;
-
-// Errors in classes by their exponent and the first three bits after it, so a median needs neither a list nor a logarithm.
-struct Tally {
-  std::array<uint32_t, 256> classes{};
-  uint64_t points = 0, close = 0, hidden = 0, off = 0;
-
-  void add(float error) {
-    if (error < 0) {
-      hidden += error == Hidden;
-      off += error == OffScreen;
-      return;
-    }
-    ++points;
-    close += error < .01f;
-    ++classes[index(error)];
-  }
-  static constexpr uint32_t base = (127-24) << 3; // Class 0 is everything below 2^-24.
-  static unsigned index(float v) { return v < 0x1p-24f ? 0 : std::min(std::bit_cast<uint32_t>(v) >> 20, base+255) - base; }
-  static double value(unsigned i) { return i ? std::bit_cast<float>((i+base) << 20 | 1u << 19) : 0; }
-  void add(const Tally &t) {
-    for (size_t i = 0; i < classes.size(); ++i) classes[i] += t.classes[i];
-    points += t.points, close += t.close, hidden += t.hidden, off += t.off;
-  }
-  double median() const {
-    uint64_t sum = 0;
-    for (size_t i = 0; i < classes.size(); ++i)
-      if ((sum += classes[i])*2 > points) return value(unsigned(i));
-    return 1;
-  }
-  double share(uint64_t n) const { return points+hidden ? 100.*double(n)/double(points+hidden) : 0; }
-  double within() const { return points ? 100.*double(close)/double(points) : 0; }
-};
-
 class Check {
 public:
   static constexpr double window = 10;
+  struct Medians { double shift, own, none, late, beside; };
 
-  void restart() { judged = {}; moving = wrong = 0; }
+  // For another set of choices, or another one from the same set. It has to earn its trust itself.
+  void restart() { votes = {}; trust.restart(); }
 
-  // One frame of those that are checked: `cases` results for each point. The choices of the finder come first, then the controls.
-  void add(const Point *results, unsigned chosen, unsigned known) {
+  // One checked frame: `cases` results for each point. The choices of the finder come first, then the controls.
+  // `chosen` was the choice when the frame was sent, and `now` is false if there has been another one since. `end` is
+  // the end of a round, see CameraTrust.hpp.
+  void add(const Point *results, unsigned chosen, unsigned known, bool end, bool now = true) {
     std::array<Tally, cases> frame;
-    std::array<float, gridPoints> shifts;
-    unsigned moved = 0;
+    std::array<float, gridPoints> moves; // Not "far", which windows.h defines away.
+    unsigned seen = 0;
     for (unsigned c = 0; c < cases; ++c)
       for (unsigned i = 0; i < gridPoints; ++i) {
         const Point &p = results[c*gridPoints+i];
         frame[c].add(p.error);
-        if (c == chosen && p.error >= 0) shifts[moved++] = p.shift;
+        if (c == chosen && p.error >= 0) moves[seen++] = p.shift;
       }
-    if (moved < gridPoints/20) return; // Hardly anything to see.
-    std::nth_element(shifts.begin(), shifts.begin()+moved/2, shifts.begin()+moved);
-    const double shift = shifts[moved/2], error = frame[chosen].median();
-    wrong = error > .005 && error > .8*frame[Finder::choices].median() ? wrong+1 : 0;
-    auto &w = windows[shift >= .5];
+    auto &own = frame[chosen], &none = frame[Finder::choices], &late = frame[Finder::choices+1], &beside = frame[Finder::choices+2];
+    if (none.points < gridPoints/20) return; // Hardly anything but sky.
+    last = {1e4, 1, none.median(), late.median(), beside.median()};
+    if (seen >= gridPoints/20) { // Else the present choice throws everything out of the picture.
+      std::nth_element(moves.begin(), moves.begin()+seen/2, moves.begin()+seen);
+      last.shift = moves[seen/2], last.own = own.median();
+    }
+    auto &w = windows[last.shift >= .5];
     ++w.frames;
-    w.shift += shift;
-    w.most = std::max(w.most, shift);
-    w.found.add(frame[chosen]);
-    w.none.add(frame[Finder::choices]);
-    w.late.add(frame[Finder::choices+1]);
-    w.beside.add(frame[Finder::choices+2]);
-    if (shift < .5) return;
-    ++moving;
-    for (unsigned k = 0; k < known; ++k) judged[k].add(frame[k]);
+    w.shift += last.shift;
+    w.most = std::max(w.most, last.shift);
+    w.found.add(own);
+    w.none.add(none);
+    w.late.add(late);
+    w.beside.add(beside);
+    if (!now) return;
+    trust.add(last.shift, last.own, last.none, last.late, last.beside, end);
+    // Where the present choice is off by a third of a pixel, another one may be right. That also finds the camera
+    // behind a matrix that never changes.
+    for (unsigned k = 0; k < known; ++k)
+      votes[k] += frame[k].points >= gridPoints/20 && last.own > .3*last.beside && frame[k].median() < .2*last.own;
   }
 
-  // The choice with a clearly smaller error once the picture has moved enough, else the present one.
+  // The choice that was right on six frames where the present one was off, else the present one.
   unsigned best(unsigned chosen, unsigned known) const {
-    unsigned out = chosen;
-    if (moving < 10) return out;
-    for (unsigned k = 0; k < known; ++k)
-      if (judged[k].points*4 > judged[chosen].points && judged[k].median() < .5*judged[out].median()) out = k;
-    return out;
+    for (unsigned k = 0; k < known; ++k) if (k != chosen && votes[k] >= 6 && votes[k] == *std::max_element(votes.begin(), votes.end())) return k;
+    return chosen;
   }
-  // Not better than no motion for a while. A buffer that nobody fills any more looks like this.
-  bool failed() const { return wrong >= 60; }
-  bool settled() const { return moving >= 120; }
-  double error(unsigned k) const { return judged[k].median(); }
+  bool usable() const { return trust.usable(); }
+  bool settled() const { return trust.settled(); }
+  bool failed() const { return trust.failed(); }
+  bool closely() const { return trust.closely(); }
+  unsigned period() const { return trust.period(); }
+  const Medians &medians() const { return last; } // Of the last checked frame.
 
   // Lines for the log, every ten seconds, frames with and without motion apart. Empty in between.
   std::vector<std::string> lines(double now) {
@@ -116,8 +90,9 @@ public:
 private:
   struct Window { unsigned frames = 0; double shift = 0, most = 0; Tally found, none, late, beside; };
   std::array<Window, 2> windows;
-  std::array<Tally, Finder::choices> judged;
-  unsigned moving = 0, wrong = 0;
+  std::array<unsigned, Finder::choices> votes{};
+  Medians last{};
+  Trust trust;
   double begin = -1;
 };
 

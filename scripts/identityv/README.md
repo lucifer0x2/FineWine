@@ -46,16 +46,16 @@ The IdentityV launcher packages this staged copy or an explicit `IDV_GRAPHICS_RU
 
 ### Optional external packages
 
-A `--graphics` runtime can take two packages from outside this repository. An occlusion package replaces NNAO: depth goes in, a factor for every pixel comes out, and a last step applies it. A picture package reads color and depth and changes the picture after the shadows and before the interface. Each is a folder with a compiled Metal library, a file of 16-bit numbers and a `manifest.json` that lists buffers and passes. They are data. Nothing in this fork contains, builds or downloads one.
+A `--graphics` runtime can take three packages from outside this repository. An occlusion package replaces NNAO: depth goes in, a factor for every pixel comes out, and a last step applies it. A picture package reads color and depth and changes the picture after the shadows and before the interface. A material package does the same before the shadows, and gets the camera of the frame too. Each is a folder with a compiled Metal library, a file of 16-bit numbers and a `manifest.json` that lists buffers and passes. They are data. Nothing in this fork contains, builds or downloads one.
 
 ```sh
 python3 -I -B scripts/identityv/render/package.py /path/to/package "$runtime"          # stage or replace
-python3 -I -B scripts/identityv/render/package.py --remove "$runtime" [occlusion|picture]
+python3 -I -B scripts/identityv/render/package.py --remove "$runtime" [occlusion|picture|material]
 ```
 
-[package.py](render/package.py) checks the format, the macOS version, both SHA-256 values and the range of every number. It copies the files into `share/finewine/idv-occlusion` or `idv-picture` of that private runtime together with a flat index, and names them in `runtime.json`, which the launcher passes on. It refuses applications, other profiles, and packages for private use without `--private`. [PackageIndex.hpp](render/PackageIndex.hpp) checks sizes, ranges and a sum of every file again inside the renderer. [Effects.hpp](render/Effects.hpp) loads in the background and [Package.hpp](render/Package.hpp) runs the passes.
+[package.py](render/package.py) checks the format, the macOS version, both SHA-256 values and the range of every number. It copies the files into `share/finewine/idv-occlusion`, `idv-picture` or `idv-material` of that private runtime together with a flat index, and names them in `runtime.json`, which the launcher passes on. It refuses applications, other profiles, and packages for private use without `--private`. [PackageIndex.hpp](render/PackageIndex.hpp) checks sizes, ranges and a sum of every file again inside the renderer. [Effects.hpp](render/Effects.hpp) loads in the background and [Package.hpp](render/Package.hpp) runs the passes.
 
-The NNAO switch and its strength control the occlusion package. The picture package runs whenever SUPER is on and the depth matches, also without a shadow method. Strength scales it too, and the split view leaves the left half alone. Without a package, while it loads, or after any refusal the frame looks as before, and the log receives one line with the reason. The status in the launcher knows only NNAO.
+The NNAO switch and its strength control the occlusion package. The other two run whenever SUPER is on and the depth matches, also without a shadow method. Strength scales them too, and the split view leaves the left half alone. The order in a frame is material, occlusion or NNAO, picture, SUPER, and any of them may be missing. Without a package, while it loads, or after any refusal the frame looks as before, and the log receives one line with the reason. The status in the launcher knows only NNAO.
 
 A picture package needs the depth of every frame. After a gap of more than half a second it rises over 0.3 s, after a shorter one it goes on at full strength. While a package runs, the log counts the frames, at most every ten seconds and only when frames were missed or that changed:
 
@@ -73,21 +73,42 @@ light = 80            # 0 to 100, change of brightness
 color = 50            # 0 to 100, change of color
 split = off           # on leaves the left half alone
 occlusion = package   # or nnao, to compare them
+material = on         # or off
+relief = 70           # 0 to 100, change of light by the shape of a surface
+tone = 60             # 0 to 100, change of its tones
 ```
 
 The file is not in the runtime on purpose. The launcher verifies the signature of the application before it starts Wine, and a file that changes inside would break it. Keep a runtime with a package private.
 
-### Camera trace
+### Material packages and the camera
 
-`DXMT_IDV_CAMERA=v1` in the runtime's `environment` finds the camera of the scene and checks it, for the log only. The picture stays the same. Without the variable nothing is read and nothing runs. It logs the camera and never the matrix or the place of an object. Matrices of objects are compared within one frame and then forgotten.
+A material package lays its pattern out in the world, so it needs the camera of the very frame it changes. The game's camera is found in the constant buffers and proven on depth, as described below. The package gets it after the 64 bytes that a picture package gets, in the layout of [SceneView.hpp](render/SceneView.hpp). `DXMT_IDV_METRE` in the runtime's `environment` says how many units of the game are one metre, 10 without it.
 
-[CameraFinder.hpp](render/CameraFinder.hpp) looks at the constant buffers that the vertex stage sees in the draws that write the scene's depth, as the CPU wrote them. It knows matrices by their numbers: rows or columns, one matrix or projection and view, their inverses, or the matrix of an object together with its world matrix. The one that most draws share is the camera. It remembers where that was, reads it again every frame and searches anew when it is gone.
+On a frame without a camera that may be used, the package is left out, and it comes in again over 0.3 s. A cut is no such frame. Without `DXMT_IDV_MATERIAL` and `DXMT_IDV_CAMERA` nothing of the camera code runs. A refused package ends it too.
 
-[CameraCheck.hpp](render/CameraCheck.hpp) then takes 96x54 points of the last depth on every second frame, moves them by the camera and compares their distance with the present depth. Three controls get the same treatment. The result comes back some frames later, no frame waits for it.
+[CameraFinder.hpp](render/CameraFinder.hpp) looks at the constant buffers that the vertex stage sees in the draws that write the scene's depth, as the CPU wrote them. It knows matrices by their numbers: rows or columns, one matrix or projection and view, their inverses, or the matrix of an object together with its world matrix. The one that most draws share is the camera. It remembers where that was, reads it again every frame and searches anew when it is gone. Matrices of objects are compared within one frame and then forgotten. What cannot be the scene's camera is not considered:
+
+- another width to height than the picture,
+- depth that runs against the depth test of the scene,
+- a matrix that shares memory with a plain projection, which means that it was read at a wrong offset.
+
+[CameraCheck.hpp](render/CameraCheck.hpp) then keeps the depth of 96x54 points, moves them by the camera to each of the next eight frames and compares their distance with the depth there. Three controls get the same treatment: no motion, the motion of one frame earlier, and a pixel beside. The result comes back some frames later, no frame waits for it. [CameraTrust.hpp](render/CameraTrust.hpp) has the rule:
+
+- **Usable** after sixteen checked frames in which the camera moved the picture and was four times better than no motion and than a pixel beside. A camera that has not moved since the search is never used, because any constant matrix fits a picture that stands still.
+- **Certain** after four rounds of eight frames in favor. Only rounds in which the motion changed have a vote. They tell the camera from the matrix of the frame before, which fits as long as the motion is steady. Two rounds against, and it is out until the rounds in favor outweigh them.
+- Another choice that is right on six frames where the present one is off takes its place and starts from nothing.
+- Two rounds in a row that end no better than the controls end the trust, fifteen start a new search. So do thirty frames without a scene, because after a loading screen the same place in memory may mean something else.
+
+Every frame is checked until the camera is certain, one in eight while nothing moves, then one in sixteen until the first doubt.
+
+### Camera log
+
+`DXMT_IDV_CAMERA=v1` in the runtime's `environment` writes what the search and the check find into the log, with or without a package. Without a package the picture stays the same. It logs the camera and never the matrix or the place of an object.
 
 ```
 IDV camera choice 0: combined at b3+320 of 432 columns, in 192 of 192 draws, near 0.1 far 500, FOV 45.00, aspect 1.778
-IDV camera f=1234 eye 40.1 2.2 -70.3 forward 0.1 -0.2 -0.97 up ... FOV 45.000 near 0.1 far 500 jitter 0.00 0.00 px, 127 of 127 draws
+IDV camera usable: combined at b3+320 of 432 columns, in 192 of 192 draws, ...
+IDV camera f=1234 eye 40.1 2.2 -70.3 forward 0.1 -0.2 -0.97 up ... FOV 45.000 near 0.1 far 500 jitter 0.00 0.00 px, 127 of 127 draws, certain
 IDV camera check, moving, 270 frames, points move 13.4 px, at most 40.0. Median error and share within 1%: found 0.004% 98.8%, no motion 0.53% 74.5%, one frame late 0.056% 96.9%, a pixel off 0.079% 98.4%. Hidden ...
 ```
 
@@ -96,7 +117,7 @@ IDV camera check, moving, 270 frames, points move 13.4 px, at most 40.0. Median 
 - `Hidden` is the share of points behind something nearer, for the first three cases. They count in no error.
 - `not found` lists the buffers, and how many draws had a perspective matrix of their own. If all are different, there is no shared camera to read.
 - Not seen: buffers filled by the GPU or by a copy from another buffer, matrices in other resources than constant buffers, and deferred contexts.
-- `DXMT_IDV_CAMERA=every` logs the camera of every frame, for tests with a known camera.
+- `DXMT_IDV_CAMERA=every` logs the camera of every frame and every check, for tests with a known camera.
 
 Omit the option for the original v1 presenter. The `--depth`, `--super`, `--flow`, `--ssao` and `--timing` builds are separate diagnostic or comparison profiles. Only `--graphics` produces the graphics-detail-v2 runtime for the main launcher. Test with the launcher's disposable graphics guest before deploying a new candidate.
 

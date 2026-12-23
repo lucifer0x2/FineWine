@@ -52,11 +52,11 @@ fi
 if [[ "${2:-}" = --ssao || "${2:-}" = --graphics ]]; then
   git -C "$work/src" apply "$render/ssao.patch"
   cp "$render"/SsaoMatch.hpp "$work/src/src/d3d11/"
-  cp "$render"/{SSAO.metal,SsaoPass.hpp} "$work/src/src/dxmt/"
+  cp "$render"/{SSAO.metal,SsaoPass.hpp,SceneView.hpp} "$work/src/src/dxmt/"
 fi
 if [[ "${2:-}" = --graphics ]]; then
   target="$work/src/src/dxmt"
-  cp "$render"/Live.{metal,hpp} "$render"/{Effects,EffectControl,EffectTime,MatchLog,Package,PackageIndex}.hpp "$render"/Camera.metal "$render"/Camera{Math,Finder,Check,Pass,Trace}.hpp "$render"/{Anime,Occlusion}.metal "$target/"
+  cp "$render"/Live.{metal,hpp} "$render"/{Effects,EffectControl,EffectTime,MatchLog,Package,PackageIndex}.hpp "$render"/Camera.metal "$render"/Camera{Math,Finder,Tally,Trust,Check,Pass,Trace}.hpp "$render"/{Anime,Occlusion}.metal "$target/"
   python3 -I -B "$render"/prepare.py "$REPO/build/identityv-graphics" "$target"
   python3 -I -B "$render"/embed.py "$target"
   git -C "$work/src" apply "$render/live.patch"
@@ -111,10 +111,12 @@ elif [[ "$variant" = --super || "$variant" = --flow ]]; then
     LC_ALL=C grep -aq 'idv_nnao' "$dll"
     LC_ALL=C grep -aq 'idv_anime' "$dll"
     LC_ALL=C grep -aq 'IDV effects: ' "$dll"
+    LC_ALL=C grep -aq 'DXMT_IDV_MATERIAL' "$dll"
     plutil -insert graphics.dxmt.nativeGraphics -string v1 Runtime/runtime.json
     plutil -insert graphics.dxmt.nativeDetail -string v1 Runtime/runtime.json
     plutil -insert graphics.dxmt.shadowSelection -string v1 Runtime/runtime.json
     plutil -insert graphics.dxmt.externalPackages -string v2 Runtime/runtime.json
+    plutil -insert graphics.dxmt.materialPackages -string v1 Runtime/runtime.json
     plutil -replace id -string finewine-12.0-rc1-idv-9548c1c9b04b-graphics-detail-v2 Runtime/runtime.json
   fi
 fi

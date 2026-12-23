@@ -1,9 +1,10 @@
 """Stage optional external packages into one private runtime, or take them out again.
 
 package.py PACKAGE RUNTIME [--private]          check the folder and copy it with a flat index
-package.py --remove RUNTIME [occlusion|picture] without a name both
+package.py --remove RUNTIME [occlusion|picture|material]    without a name all
 
-An occlusion package replaces NNAO, a picture package changes the picture before the interface is drawn.
+An occlusion package replaces NNAO, a picture package changes the picture before the interface is drawn. A material
+package changes it before the shadows, with the camera of the frame.
 
 Reads local files only. Nothing here belongs in source control.
 """
@@ -18,7 +19,7 @@ import struct
 import sys
 import tempfile
 
-KINDS = ("occlusion", "picture")
+KINDS = ("occlusion", "picture", "material")  # The index has the place in this list.
 SHARE = Path("share/finewine")
 # The launcher passes DXMT_ entries on and fills in the root and the prefix. The settings file lies in the prefix,
 # because a file that changes inside the signed application would keep Wine from starting.
@@ -103,9 +104,10 @@ def pack_pass(p, buffers, textures):
 
 def index(manifest, files):
     """The flat form of a checked manifest and its kind. PackageIndex.hpp has the layout."""
-    picture = manifest["format"] == 2
-    if manifest["format"] != 1 and not (picture and manifest.get("kind") == "picture"):
+    picture = manifest["format"] == 2  # It changes the picture. Else it makes a factor.
+    if manifest["format"] != 1 and not (picture and manifest.get("kind") in KINDS[1:]):
         refuse("Unknown package format")
+    kind = manifest["kind"] if picture else KINDS[0]
     names = [b["name"] for b in manifest["buffers"]]
     if not 1 <= len(names) <= 32 or len(set(names)) != len(names) or {"weights", "numbers"} & set(names):
         refuse("The buffer list is odd")
@@ -128,7 +130,7 @@ def index(manifest, files):
         numbers, extra, draw, glow = [], [0, 0, 0], {"buffers": [], "textures": [{"index": 0, "name": "factor"}]}, manifest["glow"]
     if len(numbers) > 64:
         refuse("The numbers are too many")
-    raw = struct.pack("<4sI16s6I", b"IDVO", 2, version.encode(), int(picture), len(manifest["passes"]), len(names), len(numbers), *(len(files[f]) for f in FILES))
+    raw = struct.pack("<4sI16s6I", b"IDVO", 2, version.encode(), KINDS.index(kind), len(manifest["passes"]), len(names), len(numbers), *(len(files[f]) for f in FILES))
     raw += struct.pack("<2Q", *(checksum(files[f]) for f in FILES))
     raw += struct.pack("<4I", number(grid["cellNumerator"], 1, 1 << 16, "The cell"), number(grid["cellDenominator"], 1, 1 << 16, "The cell"),
                        number(grid["multiple"], 1, 64, "The grid"), number(grid["minimum"], 32, 4096, "The grid"))
@@ -136,7 +138,7 @@ def index(manifest, files):
     raw += slots(draw["buffers"], buffers, 4, 1, "Buffers") + slots(draw["textures"], {"depth": 0} if picture else textures, 2, 0, "Textures") + bytes(4)
     raw += b"".join(map(pack_buffer, manifest["buffers"])) + b"".join(pack_pass(p, buffers, textures) for p in manifest["passes"])
     raw += struct.pack(f"<{len(numbers)}f", *numbers)
-    return raw + struct.pack("<Q", checksum(raw)), KINDS[picture]
+    return raw + struct.pack("<Q", checksum(raw)), kind
 
 
 def load(package, private, system):
@@ -168,7 +170,7 @@ def load(package, private, system):
         raise ValueError(f"The package cannot be read: {error!r}") from error
 
 
-def runtime_manifest(runtime):
+def runtime_manifest(runtime, kind=None):
     """Only a private copy of a renderer that knows packages may change."""
     path = runtime / "runtime.json"
     if runtime.is_symlink() or path.is_symlink() or not path.is_file():
@@ -178,6 +180,8 @@ def runtime_manifest(runtime):
     data = json.loads(path.read_text())
     if data.get("graphics", {}).get("dxmt", {}).get("externalPackages") != "v2":
         refuse("This runtime cannot take a package. Build it with --graphics")
+    if kind == "material" and data["graphics"]["dxmt"].get("materialPackages") != "v1":
+        refuse("This runtime cannot take a material package. Build it again")
     return path, data
 
 
@@ -190,7 +194,7 @@ def save(path, data):
 def stage(package, runtime, private=False, system=None):
     system = system or tuple(int(x) for x in platform.mac_ver()[0].split("."))
     raw, files, version, kind = load(package, private, system)
-    path, data = runtime_manifest(runtime)
+    path, data = runtime_manifest(runtime, kind)
     folder = runtime / place(kind)
     folder.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder.parent, prefix=".package.") as work:

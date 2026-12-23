@@ -68,10 +68,11 @@
 +      live_.encoded = 0;
        auto t0 = clock::now();
        auto drawable = data->presenter->encodeCommands(
-@@ -1164,5 +1167,9 @@
+@@ -1164,5 +1167,10 @@
      case EncoderType::Ssao: {
        auto data = static_cast<SsaoData *>(current);
 -      encodeSsao(cmdbuf, *data, fence_pool_);
++      live_.material(device_, cmdbuf, *data, fence_pool_);
 +      if (data->shadow && data->classic) {
 +        encodeSsao(cmdbuf, *data, fence_pool_);
 +        live_.encoded |= 1u << 20;
@@ -79,7 +80,7 @@
 +      live_.change(device_, cmdbuf, *data, fence_pool_);
        data->~SsaoData();
        break;
-@@ -1177,5 +1183,5 @@
+@@ -1177,5 +1184,5 @@
        begin_scaler.endEncoding();
 
 -      cmdbuf.encodeSpatialScale(data->scaler->scaler(), data->backbuffer, data->upscaled, data->scaler->fence());

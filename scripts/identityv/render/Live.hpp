@@ -59,14 +59,20 @@ class LiveGraphics {
 public:
   uint32_t encoded = 0;
 
-  // An external picture package, see Effects.hpp. Later passes wait for the fences of this one and rely on it
-  // for everything before. If nothing ran here, an empty encoder has to hand them on.
+  // An external material package, before the shadows and everything else.
+  template<class Data, class Fences>
+  void material(WMT::Device device, WMT::CommandBuffer buffer, Data &data, Fences &fences) {
+    external.material(device, buffer, data, fences);
+  }
+
+  // An external picture package, see Effects.hpp. Later passes wait for the fences of this step and rely on it
+  // for everything before. If nothing ran in it, an empty encoder has to hand them on.
   template<class Data, class Fences>
   void change(WMT::Device device, WMT::CommandBuffer buffer, Data &data, Fences &fences) {
-    if (external.change(device, buffer, data, fences, data.shadow) || data.shadow) return;
+    if (external.change(device, buffer, data, fences) || data.drawn) return;
     auto pass = buffer.blitCommandEncoder();
-    data.fence_wait.forEach([&](auto id) { pass.waitForFence(fences[id]); });
-    data.fence_update.forEach([&](auto id) { pass.updateFence(fences[id]); });
+    data.wait(fences, [&](auto &fence) { pass.waitForFence(fence); });
+    data.update(fences, [&](auto &fence) { pass.updateFence(fence); });
     pass.endEncoding();
   }
 
@@ -87,7 +93,7 @@ public:
         target(device, surface, (w+1)/2, (h+1)/2, WMTPixelFormatRGBA16Float) &&
         target(device, packed, w, h, WMTPixelFormatRGBA16Float);
     auto wait = [&](WMT::RenderCommandEncoder &pass) {
-      data.fence_wait.forEach([&](auto id) { pass.waitForFence(fences[id], WMTRenderStageFragment); });
+      data.wait(fences, [&](auto &fence) { pass.waitForFence(fence, WMTRenderStageFragment); });
     };
     if (ready) {
       auto depth = data.depth.texture();
@@ -115,7 +121,7 @@ public:
       draw(pass, data.pipeline, packed);
       encoded |= 1u << 20;
     }
-    data.fence_update.forEach([&](auto id) { pass.updateFence(fences[id], WMTRenderStageFragment); });
+    data.update(fences, [&](auto &fence) { pass.updateFence(fence, WMTRenderStageFragment); });
     pass.endEncoding();
   }
 

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 RENDERER = Path(__file__).resolve().parents[1] / "scripts/identityv/render"
-# time TIME...: strength and history at each time. match PATTERN...: SECONDS:LETTERS, one frame a letter, m is matched,
+# time TIME...: strength and history at each time, `rest` for a frame that was left out on purpose. match PATTERN...: SECONDS:LETTERS, one frame a letter, m is matched,
 # any other letter the number of a reason from a.
 PROBE = """
 #include "EffectTime.hpp"
@@ -15,7 +15,7 @@ PROBE = """
 int main(int count, char **a) {
   if (!strcmp(a[1], "time")) {
     dxmt::EffectTime t;
-    for (int i = 2; i < count; ++i) { auto s = t.step(atof(a[i]), 60); printf("%.3f %.4f %.4f\\n", s.share, s.hold, s.blend); }
+    for (int i = 2; i < count; ++i) if (!strcmp(a[i], "rest")) t.rest(); else { auto s = t.step(atof(a[i]), 60); printf("%.3f %.4f %.4f\\n", s.share, s.hold, s.blend); }
     return 0;
   }
   dxmt::MatchLog log;
@@ -66,6 +66,11 @@ class Timing(unittest.TestCase):
     def test_a_longer_gap_starts_again(self):
         self.assertEqual(self.shares([1, 1.4, 1.901, 2.051, 2.3]), [0, 1, 0, .5, 1])
         self.assertEqual(self.shares([1, 1.1, 1.5]), [0, .333, 1])  # A short gap while it rises: time goes on.
+
+    def test_comes_in_again_after_a_rest(self):
+        """A material package without a camera, or switched off, for a single frame or for long."""
+        self.assertEqual(self.shares([1, 1.4, "rest", 1.45, 1.6, 1.75]), [0, 1, 0, .5, 1])
+        self.assertEqual(self.shares([1, 1.1, "rest", "rest", 1.2, 1.35, 9]), [0, .333, 0, .5, 0])
 
     def test_history_follows_time(self):
         first, *rest = (tuple(map(float, line.split()[1:])) for line in self.probe("time", 5, 5+1/60, 5+3/60, 6))

@@ -48,12 +48,16 @@
          ctx.present(backbuffer, presenter, vsync_duration, state.metadata);
 --- a/src/dxmt/dxmt_context.hpp
 +++ b/src/dxmt/dxmt_context.hpp
-@@ -117,1 +117,2 @@
+@@ -20,2 +20,3 @@
+ #include "Metal.hpp"
++#include "SceneView.hpp"
+ #include "dxmt_buffer.hpp"
+@@ -117,1 +118,2 @@
 +  Ssao,
    SpatialUpscale,
-@@ -668,1 +669,3 @@
+@@ -668,1 +670,3 @@
 +  void ssao(Rc<Texture> &target, uint64_t view, Rc<Texture> &depth,
-+            WMT::RenderPipelineState pipeline, uint32_t request);
++            WMT::RenderPipelineState pipeline, uint32_t request, const SceneView &camera = {});
    void present(Rc<Texture> &texture, Rc<Presenter> &presenter, double after, DXMTPresentMetadata metadata);
 --- a/src/dxmt/dxmt_context.cpp
 +++ b/src/dxmt/dxmt_context.cpp
