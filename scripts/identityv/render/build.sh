@@ -61,6 +61,8 @@ if [[ "${2:-}" = --graphics ]]; then
   python3 -I -B "$render"/embed.py "$target"
   git -C "$work/src" apply "$render/live.patch"
   git -C "$work/src" apply "$render/camera.patch"
+  cp "$render"/Pipeline{Tally,Trace}.hpp "$work/src/src/d3d11/"
+  git -C "$work/src" apply "$render/pipelines.patch"
   if "$timing"; then
     cp "$render"/Timing.hpp "$work/src/src/d3d11/"
     git -C "$work/src" apply "$render/timing.patch"
@@ -112,6 +114,7 @@ elif [[ "$variant" = --super || "$variant" = --flow ]]; then
     LC_ALL=C grep -aq 'idv_anime' "$dll"
     LC_ALL=C grep -aq 'IDV effects: ' "$dll"
     LC_ALL=C grep -aq 'DXMT_IDV_MATERIAL' "$dll"
+    LC_ALL=C grep -aq 'DXMT_IDV_PIPELINES' "$dll"
     plutil -insert graphics.dxmt.nativeGraphics -string v1 Runtime/runtime.json
     plutil -insert graphics.dxmt.nativeDetail -string v1 Runtime/runtime.json
     plutil -insert graphics.dxmt.shadowSelection -string v1 Runtime/runtime.json

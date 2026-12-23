@@ -13,6 +13,7 @@ python3 -I -B tests/check-identityv-render.py
 python3 -I -B tests/check-identityv-package.py
 python3 -I -B tests/check-identityv-timing.py
 python3 -I -B tests/check-identityv-camera.py
+python3 -I -B tests/check-identityv-pipelines.py
 /bin/bash scripts/build-finewine.sh identityv check
 ```
 
@@ -118,6 +119,22 @@ IDV camera check, moving, 270 frames, points move 13.4 px, at most 40.0. Median 
 - `not found` lists the buffers, and how many draws had a perspective matrix of their own. If all are different, there is no shared camera to read.
 - Not seen: buffers filled by the GPU or by a copy from another buffer, matrices in other resources than constant buffers, and deferred contexts.
 - `DXMT_IDV_CAMERA=every` logs the camera of every frame and every check, for tests with a known camera.
+
+### Pipeline log
+
+`DXMT_IDV_PIPELINES=trace` in the runtime's `environment` says what it costs when something is drawn for the first time. Without it nothing changes. It logs times and the first digits of shader sums. [PipelineTally.hpp](render/PipelineTally.hpp) has the rules.
+
+```
+IDV pipelines: waited 38.9 ms for tessellation vshs_c2e7146b+ds_d0568075+ps_7fa0f695, needed 0.1 ms before: 2 new shaders, 0 from the database, ..., state 34.6
+IDV pipelines: frame of 64 ms, waits in it 10
+IDV pipelines: in 10.0 s 97 built, ... 82 waits, 1290.1 ms, longest 72.0, 58 over 8 ms; 194 shaders, 0 from the database, ...; states 2190.3 ms, 97 compiled by Metal, 0 of them with known shaders, waits for those 0.0 ms; ...
+```
+
+- A wait is the encoding thread standing still for a pipeline. Waits over 8 ms and frames over 50 ms with a wait in them get a line, everything else is in the sums every ten seconds.
+- `from the database` are shaders translated in an earlier session. `compiled by Metal` are pipeline states that took over 5 ms. From Metal's own cache one takes 2 ms at most.
+- `with known shaders` are those that Metal compiled although every shader was in the database: a known shader in a new state, or a function that Metal's cache has lost. That happens after an update of macOS, and when two processes of one name run at once. The second one writes `functions1.*` beside `functions.*`, and a later start does not read it.
+
+[d3d11-pipelines.c](../../tests/runtime/d3d11-pipelines.c) makes up to 1600 distinct pipelines for such measurements.
 
 Omit the option for the original v1 presenter. The `--depth`, `--super`, `--flow`, `--ssao` and `--timing` builds are separate diagnostic or comparison profiles. Only `--graphics` produces the graphics-detail-v2 runtime for the main launcher. Test with the launcher's disposable graphics guest before deploying a new candidate.
 

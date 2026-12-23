@@ -1,0 +1,207 @@
+diff --git a/src/d3d11/d3d11_pipeline.cpp b/src/d3d11/d3d11_pipeline.cpp
+index 8ea32be..97c0d6f 100644
+--- a/src/d3d11/d3d11_pipeline.cpp
++++ b/src/d3d11/d3d11_pipeline.cpp
+@@ -4,4 +4,5 @@
+ #include "d3d11_device.hpp"
+ #include "d3d11_shader.hpp"
++#include "PipelineTrace.hpp"
+ #include "log/log.hpp"
+ #include <atomic>
+@@ -48,5 +49,5 @@ public:
+ 
+   void GetPipeline(MTL_COMPILED_GRAPHICS_PIPELINE *pPipeline) final {
+-    ready_.wait(false, std::memory_order_acquire);
++    PipelineTrace::wait(this, ready_, [&] { ready_.wait(false, std::memory_order_acquire); });
+     *pPipeline = {state_};
+   }
+@@ -97,5 +98,8 @@ public:
+     info.immutable_fragment_buffers = (1 << 29) | (1 << 30);
+ 
+-    state_ = device_->GetMTLDevice().newRenderPipelineState(info, err);
++    PipelineTrace::state(this, {VertexShader, PixelShader}, [&] {
++      state_ = device_->GetMTLDevice().newRenderPipelineState(info, err);
++      return state_ != nullptr;
++    });
+ 
+     if (state_ == nullptr) {
+@@ -152,5 +156,5 @@ public:
+ 
+   void GetPipeline(MTL_COMPILED_COMPUTE_PIPELINE *pPipeline) final {
+-    ready_.wait(false, std::memory_order_acquire);
++    PipelineTrace::wait(this, ready_, [&] { ready_.wait(false, std::memory_order_acquire); });
+     *pPipeline = {state_};
+   }
+@@ -173,5 +177,8 @@ public:
+     info.immutable_buffers = (1 << 29) | (1 << 30);
+ 
+-    state_ = device_->GetMTLDevice().newComputePipelineState(info, err);
++    PipelineTrace::state(this, {ComputeShader}, [&] {
++      state_ = device_->GetMTLDevice().newComputePipelineState(info, err);
++      return state_ != nullptr;
++    });
+ 
+     if (!state_) {
+diff --git a/src/d3d11/d3d11_pipeline_cache.cpp b/src/d3d11/d3d11_pipeline_cache.cpp
+index ec17d04..5444ca9 100644
+--- a/src/d3d11/d3d11_pipeline_cache.cpp
++++ b/src/d3d11/d3d11_pipeline_cache.cpp
+@@ -6,4 +6,5 @@
+ #include "dxmt_shader_cache.hpp"
+ #include "dxmt_tasks.hpp"
++#include "PipelineTrace.hpp"
+ #include "log/log.hpp"
+ #include "sha1/sha1_util.hpp"
+@@ -121,4 +122,5 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+             },
+             variant);
++        PipelineTrace::needShader(c.first->second.get());
+         cache->scheduler_.submit(c.first->second.get());
+       }
+@@ -390,4 +392,5 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+       D3D11_ASSERT(0 && "duplicated graphics pipeline");
+     } else {
++      PipelineTrace::needPipeline(iter->second.get(), "render");
+       scheduler_.submit(iter->second.get());
+     }
+@@ -408,4 +411,5 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+       D3D11_ASSERT(0 && "duplicated geometry pipeline");
+     } else {
++      PipelineTrace::needPipeline(iter->second.get(), "geometry");
+       scheduler_.submit(iter->second.get());
+     }
+@@ -426,4 +430,5 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+       D3D11_ASSERT(0 && "duplicated tessellation pipeline");
+     } else {
++      PipelineTrace::needPipeline(iter->second.get(), "tessellation");
+       scheduler_.submit(iter->second.get());
+     }
+@@ -443,4 +448,5 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+       D3D11_ASSERT(0 && "duplicated compute pipeline");
+     } else {
++      PipelineTrace::needPipeline(iter->second.get(), "compute");
+       scheduler_.submit(iter->second.get());
+     }
+diff --git a/src/d3d11/d3d11_pipeline_gs.cpp b/src/d3d11/d3d11_pipeline_gs.cpp
+index efa605e..f6d9d3e 100644
+--- a/src/d3d11/d3d11_pipeline_gs.cpp
++++ b/src/d3d11/d3d11_pipeline_gs.cpp
+@@ -21,4 +21,5 @@
+ #include "d3d11_device.hpp"
+ #include "d3d11_pipeline.hpp"
++#include "PipelineTrace.hpp"
+ #include "log/log.hpp"
+ 
+@@ -64,5 +65,5 @@ public:
+ 
+   void GetPipeline(MTL_COMPILED_GRAPHICS_PIPELINE *pPipeline) final {
+-    ready_.wait(false, std::memory_order_acquire);
++    PipelineTrace::wait(this, ready_, [&] { ready_.wait(false, std::memory_order_acquire); });
+     *pPipeline = {state_mesh_};
+   }
+@@ -132,5 +133,8 @@ public:
+     info.raster_sample_count = SampleCount;
+ 
+-    state_mesh_ = device_->GetMTLDevice().newRenderPipelineState(info, err);
++    PipelineTrace::state(this, {VertexShader, GeometryShader, PixelShader}, [&] {
++      state_mesh_ = device_->GetMTLDevice().newRenderPipelineState(info, err);
++      return state_mesh_ != nullptr;
++    });
+ 
+     if (state_mesh_ == nullptr) {
+diff --git a/src/d3d11/d3d11_pipeline_ts.cpp b/src/d3d11/d3d11_pipeline_ts.cpp
+index 8b7f1f3..e59a8e4 100644
+--- a/src/d3d11/d3d11_pipeline_ts.cpp
++++ b/src/d3d11/d3d11_pipeline_ts.cpp
+@@ -22,4 +22,5 @@
+ #include "d3d11_device.hpp"
+ #include "d3d11_pipeline.hpp"
++#include "PipelineTrace.hpp"
+ #include "d3d11_shader.hpp"
+ #include "log/log.hpp"
+@@ -92,5 +93,5 @@ public:
+ 
+   void GetPipeline(MTL_COMPILED_TESSELLATION_MESH_PIPELINE *pPipeline) final {
+-    ready_.wait(false, std::memory_order_acquire);
++    PipelineTrace::wait(this, ready_, [&] { ready_.wait(false, std::memory_order_acquire); });
+     *pPipeline = {state_rasterization_, hull_reflection.NumOutputElement,
+                   hull_reflection.ThreadsPerPatch};
+@@ -172,9 +173,10 @@ public:
+     info.object_tgsize_is_multiple_of_sgwidth = true;
+ 
+-    {
++    PipelineTrace::state(this, {VertexHullShader, DomainShader, PixelShader}, [&] {
+       std::lock_guard<dxmt::mutex> lock(ts_global_mutex);
+       state_rasterization_ =
+           device_->GetMTLDevice().newRenderPipelineState(info, err);
+-    }
++      return state_rasterization_ != nullptr;
++    });
+     if (state_rasterization_ == nullptr) {
+       ERR("Failed to create tessellation raster PSO: ",
+diff --git a/src/d3d11/d3d11_shader.cpp b/src/d3d11/d3d11_shader.cpp
+index e11d16c..1597ee9 100644
+--- a/src/d3d11/d3d11_shader.cpp
++++ b/src/d3d11/d3d11_shader.cpp
+@@ -4,4 +4,5 @@
+ #include "config/config.hpp"
+ #include "d3d11_input_layout.hpp"
++#include "PipelineTrace.hpp"
+ #include "sha1/sha1_util.hpp"
+ #include <mutex>
+@@ -50,5 +51,7 @@ public:
+     auto pool = WMT::MakeAutoreleasePool();
+     WMT::Reference<WMT::Error> err;
++    PipelineTrace::Shader trace(this, func_name);
+     WMT::Reference<WMT::DispatchData> lib_data = shader_->find_cached_variant(variant_digest_);
++    trace.step(&ShaderCost::read);
+ 
+     while (lib_data != nullptr) {
+@@ -61,5 +64,7 @@ public:
+       }
+ 
++      trace.step(&ShaderCost::library);
+       function_ = library.newFunction(func_name.c_str());
++      trace.step(&ShaderCost::function);
+ 
+       if (function_ == nullptr) {
+@@ -68,4 +73,5 @@ public:
+         break;
+       }
++      trace.stored();
+       break;
+     }
+@@ -78,7 +84,9 @@ public:
+         return this;
+ 
++      trace.step(&ShaderCost::translate);
+       SM50GetCompiledBitcode(compile_result, &bitcode);
+       lib_data = WMT::MakeDispatchData(bitcode.Data, bitcode.Size);
+       auto library = device_->GetMTLDevice().newLibrary(lib_data, err);
++      trace.step(&ShaderCost::library);
+ 
+       if (err) {
+@@ -91,5 +99,7 @@ public:
+ 
+       SM50DestroyBitcode(compile_result);
++      trace.step(&ShaderCost::read);
+       function_ = library.newFunction(func_name.c_str());
++      trace.step(&ShaderCost::function);
+ 
+       if (function_ == nullptr) {
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index 7b48b2d..ca031b7 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -25,4 +25,5 @@
+ #include "dxmt_presenter.hpp"
+ #include <atomic>
++#include "PipelineTrace.hpp"
+ #include <cfloat>
+ #include <format>
+@@ -927,4 +928,5 @@ public:
+       });
+     }
++    PipelineTrace::frame();
+     device_context_->Commit();
+ 

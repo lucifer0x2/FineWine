@@ -1,0 +1,148 @@
+// What pipelines cost while a game runs: one line in the log every ten seconds, one for every long wait of the encoding
+// thread and one for every long frame. Takes times in milliseconds from outside, so it can be tested without a clock.
+#pragma once
+#include <algorithm>
+#include <cstdio>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace dxmt {
+
+// One shader on its way from the database, or from the translation, to a Metal function.
+struct ShaderCost {
+  std::string name;
+  double needed = 0, read = 0, translate = 0, library = 0, function = 0;
+  bool stored = false, done = false;
+};
+
+struct PipelineCost {
+  const char *kind = "";
+  double needed = 0, state = 0;
+  bool again = false; // Metal compiled it although the database knew every shader, so its own cache had lost them.
+  std::vector<const void *> shaders;
+};
+
+class PipelineTally {
+  std::unordered_map<const void *, ShaderCost> shaders;
+  std::unordered_map<const void *, PipelineCost> pipelines;
+  struct Window {
+    unsigned built = 0, failed = 0, shaders = 0, stored = 0, waits = 0, slow = 0, frames = 0, late = 0, compiled = 0, again = 0;
+    double read = 0, translate = 0, library = 0, function = 0, state = 0, waited = 0, longest = 0, delay = 0, slowest = 0, lateTime = 0, lateWait = 0, againWait = 0;
+  } window, total;
+  double begin = -1, waitBegin = -1, waitedAll = 0, lastFrame = -1, lastWaited = 0;
+
+  template<class... A> static std::string line(const char *format, A... a) {
+    char out[640];
+    std::snprintf(out, sizeof(out), format, a...);
+    return out;
+  }
+  template<class F> void both(F f) { f(window); f(total); }
+  static std::string text(const Window &w) {
+    return line("%u built, %u failed, need to ready %.1f ms on average, %.1f at most; %u waits, %.1f ms, longest %.1f, %u over 8 ms; "
+                "%u shaders, %u from the database, read %.1f, translate %.1f, library %.1f, function %.1f ms; states %.1f ms, %u compiled by Metal, %u of them with known shaders, waits for those %.1f ms; %u of %u frames over 50 ms, %.0f ms, waits in them %.0f",
+        w.built, w.failed, w.built ? w.delay/w.built : 0., w.slowest, w.waits, w.waited, w.longest, w.slow, w.shaders, w.stored,
+        w.read, w.translate, w.library, w.function, w.state, w.compiled, w.again, w.againWait, w.late, w.frames, w.lateTime, w.lateWait);
+  }
+
+public:
+  static constexpr double period = 10000, longWait = 8, longFrame = 50, compiles = 5; // Metal answers from its cache in about 2 ms at most.
+
+  void needShader(const void *id, double now) { shaders[id].needed = now; }
+  void needPipeline(const void *id, const char *kind, double now) { pipelines[id] = {kind, now}; }
+  void gotShader(const void *id, ShaderCost cost) {
+    cost.needed = shaders[id].needed;
+    cost.done = true;
+    both([&](Window &w) {
+      ++w.shaders;
+      w.stored += cost.stored;
+      w.read += cost.read;
+      w.translate += cost.translate;
+      w.library += cost.library;
+      w.function += cost.function;
+    });
+    shaders[id] = std::move(cost);
+  }
+  void gotPipeline(const void *id, std::vector<const void *> uses, double state, bool fine, double now) {
+    auto &p = pipelines[id];
+    p.state = state;
+    p.shaders = std::move(uses);
+    const bool compiled = state > compiles;
+    p.again = compiled && std::all_of(p.shaders.begin(), p.shaders.end(), [&](auto s) { return shaders[s].stored; });
+    both([&](Window &w) {
+      ++w.built;
+      w.failed += !fine;
+      w.state += state;
+      w.compiled += compiled;
+      w.again += p.again;
+      w.delay += now-p.needed;
+      w.slowest = std::max(w.slowest, now-p.needed);
+    });
+  }
+  void beginWait(double now) { waitBegin = now; }
+  // Returns a line for a long wait.
+  std::string endWait(const void *id, double now) {
+    const double time = now-waitBegin, begun = waitBegin;
+    waitBegin = -1;
+    waitedAll += time;
+    const auto &p = pipelines[id];
+    both([&](Window &w) {
+      if (p.again) w.againWait += time;
+      ++w.waits;
+      w.waited += time;
+      w.longest = std::max(w.longest, time);
+      w.slow += time > longWait;
+    });
+    if (time <= longWait) return {};
+    std::string names;
+    ShaderCost sum;
+    unsigned fresh = 0, stored = 0;
+    for (auto shader : p.shaders) {
+      const auto &s = shaders[shader];
+      names += (names.empty() ? "" : "+") + s.name;
+      if (!s.done || s.needed < p.needed-1) continue; // An earlier pipeline had it built.
+      ++fresh;
+      stored += s.stored;
+      sum.read += s.read;
+      sum.translate += s.translate;
+      sum.library += s.library;
+      sum.function += s.function;
+    }
+    return line("waited %.1f ms for %s %s, needed %.1f ms before: %u new shaders, %u from the database, read %.1f, translate %.1f, library %.1f, function %.1f, state %.1f",
+        time, p.kind, names.c_str(), begun-p.needed, fresh, stored, sum.read, sum.translate, sum.library, sum.function, p.state);
+  }
+
+  // One presented frame. Returns a line for a long one in which the encoding thread waited.
+  std::string frame(double now) {
+    const double waited = waitedAll+(waitBegin < 0 ? 0 : now-waitBegin), time = now-lastFrame, part = waited-lastWaited;
+    const bool first = lastFrame < 0;
+    lastFrame = now;
+    lastWaited = waited;
+    if (first) return {};
+    const bool late = time > longFrame;
+    both([&](Window &w) {
+      ++w.frames;
+      if (!late) return;
+      ++w.late;
+      w.lateTime += time;
+      w.lateWait += part;
+    });
+    return late && part > 1 ? line("frame of %.0f ms, waits in it %.0f", time, part) : std::string();
+  }
+
+  // Every ten seconds, and only if something was built or waited for.
+  std::string summary(double now) {
+    if (begin < 0) begin = now;
+    if (now-begin < period) return {};
+    const auto seconds = (now-begin)/1000;
+    const bool any = window.built || window.shaders || window.waits || window.late;
+    std::string out;
+    if (any) out = line("in %.1f s ", seconds) + text(window);
+    window = {};
+    begin = now;
+    return out;
+  }
+  std::string sum() const { return "since the start " + text(total); }
+};
+
+} // namespace dxmt
