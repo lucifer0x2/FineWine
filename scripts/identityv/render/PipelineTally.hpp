@@ -26,9 +26,11 @@ struct PipelineCost {
 class PipelineTally {
   std::unordered_map<const void *, ShaderCost> shaders;
   std::unordered_map<const void *, PipelineCost> pipelines;
+  struct Queued { double since = 0, time = 0; };
+  std::unordered_map<const void *, Queued> queue; // Shaders and pipelines, until a worker takes them.
   struct Window {
-    unsigned built = 0, failed = 0, shaders = 0, stored = 0, waits = 0, slow = 0, frames = 0, late = 0, compiled = 0, again = 0;
-    double read = 0, translate = 0, library = 0, function = 0, state = 0, waited = 0, longest = 0, delay = 0, slowest = 0, lateTime = 0, lateWait = 0, againWait = 0;
+    unsigned built = 0, failed = 0, shaders = 0, stored = 0, waits = 0, slow = 0, frames = 0, late = 0, compiled = 0, again = 0, tasks = 0;
+    double read = 0, translate = 0, library = 0, function = 0, state = 0, waited = 0, longest = 0, delay = 0, slowest = 0, lateTime = 0, lateWait = 0, againWait = 0, queued = 0, longestQueued = 0;
   } window, total;
   double begin = -1, waitBegin = -1, waitedAll = 0, lastFrame = -1, lastWaited = 0;
 
@@ -39,17 +41,31 @@ class PipelineTally {
   }
   template<class F> void both(F f) { f(window); f(total); }
   static std::string text(const Window &w) {
-    return line("%u built, %u failed, need to ready %.1f ms on average, %.1f at most; %u waits, %.1f ms, longest %.1f, %u over 8 ms; "
-                "%u shaders, %u from the database, read %.1f, translate %.1f, library %.1f, function %.1f ms; states %.1f ms, %u compiled by Metal, %u of them with known shaders, waits for those %.1f ms; %u of %u frames over 50 ms, %.0f ms, waits in them %.0f",
-        w.built, w.failed, w.built ? w.delay/w.built : 0., w.slowest, w.waits, w.waited, w.longest, w.slow, w.shaders, w.stored,
-        w.read, w.translate, w.library, w.function, w.state, w.compiled, w.again, w.againWait, w.late, w.frames, w.lateTime, w.lateWait);
+    return line("%u built, %u failed, need to ready %.1f ms on average, %.1f at most; %u waits, %.1f ms, longest %.1f, %u over %.0f ms; "
+                "%u shaders, %u from the database, read %.1f, translate %.1f, library %.1f, function %.1f ms; states %.1f ms, %u compiled by Metal, %u of them with known shaders, waits for those %.1f ms; %u of %u frames over 50 ms, %.0f ms, waits in them %.0f; "
+                "%u tasks, in the queue %.1f ms, longest %.1f",
+        w.built, w.failed, w.built ? w.delay/w.built : 0., w.slowest, w.waits, w.waited, w.longest, w.slow, longWait, w.shaders, w.stored,
+        w.read, w.translate, w.library, w.function, w.state, w.compiled, w.again, w.againWait, w.late, w.frames, w.lateTime, w.lateWait,
+        w.tasks, w.queued, w.longestQueued);
   }
 
 public:
-  static constexpr double period = 10000, longWait = 8, longFrame = 50, compiles = 5; // Metal answers from its cache in about 2 ms at most.
+  static constexpr double period = 10000, longWait = 4, longFrame = 50, compiles = 5; // Metal answers from its cache in about 2 ms at most.
 
   void needShader(const void *id, double now) { shaders[id].needed = now; }
   void needPipeline(const void *id, const char *kind, double now) { pipelines[id] = {kind, now}; }
+  // A task goes into the queue once, and again when what it needs is ready.
+  void queued(const void *id, double now) { queue[id].since = now; }
+  void started(const void *id, double now) {
+    auto &q = queue[id];
+    const double time = now-q.since;
+    q.time += time;
+    both([&](Window &w) {
+      ++w.tasks;
+      w.queued += time;
+      w.longestQueued = std::max(w.longestQueued, time);
+    });
+  }
   void gotShader(const void *id, ShaderCost cost) {
     cost.needed = shaders[id].needed;
     cost.done = true;
@@ -96,6 +112,7 @@ public:
     if (time <= longWait) return {};
     std::string names;
     ShaderCost sum;
+    double inQueue = 0;
     unsigned fresh = 0, stored = 0;
     for (auto shader : p.shaders) {
       const auto &s = shaders[shader];
@@ -107,9 +124,10 @@ public:
       sum.translate += s.translate;
       sum.library += s.library;
       sum.function += s.function;
+      inQueue += queue[shader].time;
     }
-    return line("waited %.1f ms for %s %s, needed %.1f ms before: %u new shaders, %u from the database, read %.1f, translate %.1f, library %.1f, function %.1f, state %.1f",
-        time, p.kind, names.c_str(), begun-p.needed, fresh, stored, sum.read, sum.translate, sum.library, sum.function, p.state);
+    return line("waited %.1f ms for %s %s, needed %.1f ms before: %u new shaders, %u from the database, read %.1f, translate %.1f, library %.1f, function %.1f, state %.1f, in the queue %.1f for shaders, %.1f for the pipeline",
+        time, p.kind, names.c_str(), begun-p.needed, fresh, stored, sum.read, sum.translate, sum.library, sum.function, p.state, inQueue, queue[id].time);
   }
 
   // One presented frame. Returns a line for a long one in which the encoding thread waited.

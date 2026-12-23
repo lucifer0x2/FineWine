@@ -1,0 +1,18 @@
+d3d11: ordinary pipelines do not depend on the index buffer (FineWine)
+
+The format of the index buffer is part of every pipeline's key, but only
+geometry and tessellation pipelines read indices themselves. The same ordinary
+pipeline was built up to three times: without indices, with 16 and with 32 bits.
+
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index a5c727d..54ec2ef 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -4898,5 +4898,6 @@ public:
+ 
+     MTL_GRAPHICS_PIPELINE_DESC pipelineDesc;
+-    InitializeGraphicsPipelineDesc<IndexedDraw>(pipelineDesc);
++    // FineWine: only geometry and tessellation pipelines read indices themselves. Others are the same with any index buffer.
++    InitializeGraphicsPipelineDesc<false>(pipelineDesc);
+ 
+     device->CreateGraphicsPipeline(&pipelineDesc, &pipeline);

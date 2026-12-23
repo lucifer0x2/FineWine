@@ -42,6 +42,17 @@ public:
     std::lock_guard<dxmt::mutex> lock(get().mutex);
     get().tally.needPipeline(id, kind, now());
   }
+  // The workers' queue: a task goes in, a worker takes it.
+  static void queued(const void *task) {
+    if (!on()) return;
+    std::lock_guard<dxmt::mutex> lock(get().mutex);
+    get().tally.queued(task, now());
+  }
+  static void started(const void *task) {
+    if (!on()) return;
+    std::lock_guard<dxmt::mutex> lock(get().mutex);
+    get().tally.started(task, now());
+  }
   // Times the steps of one shader. The end of its scope files it.
   class Shader {
     const void *id;

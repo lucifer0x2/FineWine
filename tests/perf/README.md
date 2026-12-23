@@ -15,7 +15,7 @@ tests/perf/run.sh /absolute/path/to/Runtime fill waits      # only these
 |---|---|---|
 | `reads` | [code-cache.c](code-cache.c) | Does a file read on one thread hold up the first call of a function on another? |
 | `fill` | [code-cache.c](code-cache.c) | How long is the frame in which FEX throws its translations away? |
-| `draws` | [draws.c](draws.c) | What does write-combined memory cost an x64 program that draws with Direct3D 11? |
+| `draws` | [draws.c](draws.c) | What does write-combined memory cost an x64 program that draws with Direct3D 11? Also with 256 bytes, 4 KB and dynamic textures, written by integers and by vectors, because FEX orders only integer stores |
 | `waits` | [waits.c](waits.c) | How late do `Sleep`, waits and timers end, on threads of different priority? |
 
 - Keep the machine quiet and run one test at a time. Compare rows of the same run, not of different days.

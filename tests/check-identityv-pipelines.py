@@ -6,8 +6,9 @@ import tempfile
 import unittest
 
 RENDERER = Path(__file__).resolve().parents[1] / "scripts/identityv/render"
-# Each argument is one event: s=need shader, S=shader done, p=need pipeline, P=pipeline done, w=wait begins, W=wait ends, f=frame.
-# s:ID:TIME  S:ID:stored|new:READ:TRANSLATE:LIBRARY:FUNCTION  p:ID:TIME  P:ID:STATE:TIME:SHADER+SHADER  w:TIME  W:ID:TIME  f:TIME
+# Each argument is one event: s=need shader, S=shader done, p=need pipeline, P=pipeline done, w=wait begins, W=wait ends, f=frame,
+# q=task goes into the queue, Q=a worker takes it.
+# q:ID:TIME  Q:ID:TIME  s:ID:TIME  S:ID:stored|new:READ:TRANSLATE:LIBRARY:FUNCTION  p:ID:TIME  P:ID:STATE:TIME:SHADER+SHADER  w:TIME  W:ID:TIME  f:TIME
 PROBE = r"""
 #include "PipelineTally.hpp"
 #include <cstdlib>
@@ -24,6 +25,8 @@ int main(int count, char **a) {
     switch (v[0][0]) {
     case 's': t.needShader(id(v[1]), n(2)); break;
     case 'S': { dxmt::ShaderCost c; c.name = "x" + v[1]; c.stored = v[2] == "stored"; c.read = n(3); c.translate = n(4); c.library = n(5); c.function = n(6); t.gotShader(id(v[1]), c); break; }
+    case 'q': t.queued(id(v[1]), n(2)); break;
+    case 'Q': t.started(id(v[1]), n(2)); break;
     case 'p': t.needPipeline(id(v[1]), "render", n(2)); break;
     case 'P': { std::vector<const void *> uses; std::stringstream list(v[4]); for (std::string s; std::getline(list, s, '+');) uses.push_back(id(s)); t.gotPipeline(id(v[1]), uses, n(2), true, n(3)); break; }
     case 'w': t.beginWait(n(1)); break;
@@ -58,16 +61,24 @@ class Pipelines(unittest.TestCase):
 
     def test_long_wait_names_its_parts(self):
         lines = self.probe("p:9:100", "s:1:100", "s:2:100", "S:1:stored:.2:0:.1:.1", "S:2:new:.2:3:.1:.1", "w:102", "P:9:30:135:1+2", "W:9:136")
-        self.assertEqual(lines[0], "waited 34.0 ms for render x1+x2, needed 2.0 ms before: 2 new shaders, 1 from the database, read 0.4, translate 3.0, library 0.2, function 0.2, state 30.0")
+        self.assertEqual(lines[0], "waited 34.0 ms for render x1+x2, needed 2.0 ms before: 2 new shaders, 1 from the database, read 0.4, translate 3.0, library 0.2, function 0.2, state 30.0, in the queue 0.0 for shaders, 0.0 for the pipeline")
+
+    def test_time_in_the_queue(self):
+        """The pipeline goes in twice, because its shaders are not ready the first time. A known shader's time does not count again."""
+        lines = self.probe("s:3:0", "q:3:0", "Q:3:50", "S:3:new:0:1:0:0", "s:1:100", "q:1:100", "p:9:100", "q:9:100", "Q:1:101.5", "Q:9:100.5",
+                           "w:101", "S:1:new:0:3:0:0", "q:9:105", "Q:9:107", "P:9:20:127:1+3", "W:9:127")
+        self.assertIn("needed 1.0 ms before: 1 new shaders", lines[0])
+        self.assertIn("state 20.0, in the queue 1.5 for shaders, 2.5 for the pipeline", lines[0])
+        self.assertEqual(self.numbers(lines[1], r"(\d+) tasks, in the queue ([\d.]+) ms, longest ([\d.]+)$"), (4, 54, 50))
 
     def test_shaders_of_an_earlier_pipeline_are_not_counted_again(self):
         lines = self.probe("s:1:100", "S:1:new:0:5:0:0", "p:9:500", "w:500", "P:9:20:520:1", "W:9:520")
         self.assertIn("for render x1, needed 0.0 ms before: 0 new shaders, 0 from the database, read 0.0, translate 0.0", lines[0])
 
     def test_short_waits_only_in_the_sum(self):
-        lines = self.probe("p:9:0", "s:1:0", "S:1:stored:0:0:0:0", "w:0", "P:9:1:1:1", "W:9:1.5", "w:10", "W:9:18")
+        lines = self.probe("p:9:0", "s:1:0", "S:1:stored:0:0:0:0", "w:0", "P:9:1:1:1", "W:9:1.5", "w:10", "W:9:14")
         self.assertEqual(len(lines), 1)
-        self.assertEqual(self.numbers(lines[0], r"(\d+) waits, ([\d.]+) ms, longest ([\d.]+), (\d+) over 8 ms"), (2, 9.5, 8, 0))
+        self.assertEqual(self.numbers(lines[0], r"(\d+) waits, ([\d.]+) ms, longest ([\d.]+), (\d+) over 4 ms"), (2, 5.5, 4, 0))
 
     def test_compiled_again_with_known_shaders(self):
         """Metal lost it (all shaders from the database), a new shader, and one from Metal's cache."""

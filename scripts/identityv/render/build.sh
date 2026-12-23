@@ -63,6 +63,9 @@ if [[ "${2:-}" = --graphics ]]; then
   git -C "$work/src" apply "$render/camera.patch"
   cp "$render"/Pipeline{Tally,Trace}.hpp "$work/src/src/d3d11/"
   git -C "$work/src" apply "$render/pipelines.patch"
+  for patch in queue-time cached-dynamic index-key worker-growth worker-exit; do
+    git -C "$work/src" apply "$render/$patch.patch"
+  done
   if "$timing"; then
     cp "$render"/Timing.hpp "$work/src/src/d3d11/"
     git -C "$work/src" apply "$render/timing.patch"

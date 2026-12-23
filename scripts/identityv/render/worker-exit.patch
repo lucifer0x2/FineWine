@@ -1,0 +1,21 @@
+dxmt: the end of the pipeline workers cannot miss a thread (FineWine)
+
+The destructor set its flag without the lock. A worker that had just looked at
+it and was about to sleep missed the wake-up, and the join never ended. Seen
+with the unchanged code under ThreadSanitizer. More threads make it more likely.
+
+diff --git a/src/dxmt/dxmt_tasks.hpp b/src/dxmt/dxmt_tasks.hpp
+index 581808f..c006965 100644
+--- a/src/dxmt/dxmt_tasks.hpp
++++ b/src/dxmt/dxmt_tasks.hpp
+@@ -63,5 +63,9 @@ template <typename Task> task_scheduler<Task>::task_scheduler() {
+ 
+ template <typename Task> task_scheduler<Task>::~task_scheduler() {
+-  destroyed.store(true);
++  {
++    // FineWine: under the lock, or a worker that just looked and is about to sleep misses it, and the join never ends.
++    std::unique_lock<dxmt::mutex> lock(worker_mutex_);
++    destroyed.store(true);
++  }
+   worker_cond_.notify_all();
+ 
