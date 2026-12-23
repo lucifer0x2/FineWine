@@ -42,11 +42,11 @@ Active log: [docs/agents/LOG.md](docs/agents/LOG.md). Rejected approaches: [docs
 - Append dated entries to the log (`### <task> — YYYY-MM-DD`) at assignment, result, blocker and stop points. Link reports instead of copying them.
 - At about 300 log lines, delete closed entries after moving dropped approaches to the rejected list.
 
-## Current status — 2026-12-23
+## Current status — 2026-12-24
 
-- Active: [task 005](tasks/005-performance-rewrites-for-120-fps.md), rewrites for 120 FPS, on `perf/120-fps`, committed locally and not pushed. The small steps of packages A, B and C are written and measured in one candidate. Numbers and open points are in the log.
-- The candidate is `build/idv-render.wKEI5eeH/Runtime` (local). Overnight work and its state: section "Overnight" of the log.
-- A3 and B3 are not started, because the counters give no reason so far. Counters from the real game are being taken.
+- Active: [task 005](tasks/005-performance-rewrites-for-120-fps.md), rewrites for 120 FPS, on `perf/120-fps`, committed locally and not pushed. In CrossBench3D the runtime now reaches native Metal (107.3 against 103.9 FPS, before 85.5). Reasons and numbers: [note 62](docs/project-information/62-direct3d-11-against-native-metal.md).
+- The candidate is `build/idv-render.8agUCJzH/Runtime` (local), built by the official scripts. Next step: the owner plays with it in a clone of Identity V. The installed app is unchanged.
+- A3 (rewrite of the code cache) and B3 (pipelines in advance) are not started: the game's counters give no reason. A4 would shorten loading.
 - Reference benchmark: CrossBench3D, only inside its offline sandbox. Tell the owner before any benchmark or window.
 
 ## References

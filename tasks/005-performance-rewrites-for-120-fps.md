@@ -4,7 +4,7 @@ State on 2026-12-23, branch `perf/120-fps`, cut from `feat/idv-occlusion-package
 
 **Goal.** The owner wants to run games at 120 FPS, so a frame has 8.33 ms. Remove what makes single frames miss that. Do not assume a 60 FPS cap.
 
-**Status.** The research is done. Nothing in the runtime has changed yet. This branch adds only this file and the measurements in [tests/perf](../tests/perf/README.md).
+**Status on 2026-12-24.** The small steps of A, B and C are done, and so is the gap to native Metal, which was GPU time and not part of this plan: [note 62](../docs/project-information/62-direct3d-11-against-native-metal.md), history in the [log](../docs/agents/LOG.md). The rewrites A3 and B3 are not started, because the counters of the game give no reason. Open: play in a real match, A4.
 
 **Result.** Three modules are worth writing anew. Each also has small steps that help at once.
 
@@ -248,14 +248,14 @@ Found by reading, not measured:
 
 ## Checklist
 
-- [ ] Baseline of the Pro saved
-- [ ] Owner agreed to build on the Pro
-- [ ] A0, A1, A2 with numbers
-- [ ] B0, B1, B2 with numbers
-- [ ] C1, C2, C3 with numbers
-- [ ] One candidate runtime, compared with the baseline
-- [ ] Counters from a real game, if the owner agrees
+- [x] Baseline of the Pro saved
+- [x] Owner agreed to build on the Pro
+- [x] A0, A1, A2 with numbers
+- [x] B0, B1, B2 with numbers
+- [x] C1, C2, C3 with numbers
+- [x] One candidate runtime, compared with the baseline
+- [ ] Counters from a real game: title screen done, play is open
 - [ ] A3 reviewed and under stress
 - [ ] B3 with a cold Metal cache
 - [ ] A4, B4, C4 decided
-- [ ] Results in a new numbered note in `docs/project-information`, this file updated
+- [x] Results in a new numbered note in `docs/project-information`, this file updated
