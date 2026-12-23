@@ -1,0 +1,105 @@
+d3d11: draws without targets reach to the end of their viewport (FineWine)
+
+A Metal pass without attachments has a size of its own. It got the width and height of
+the first viewport. A viewport that does not begin in the corner was cut off, and so was
+a larger one later in the same pass. Take the lower right corner of all viewports, and
+begin a new pass when one reaches farther. Two such passes join only with the same size.
+
+Tests: tests/runtime/d3d11-no-targets.c, viewport and scissor.
+
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 5ea3504..f56a584 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -3207,6 +3207,12 @@ public:
+     if (!current_rs->IsScissorEnabled()) {
+       dirty_state.set(DirtyState::Scissors);
+     }
++    // FineWine: a pass without attachments ends where the viewports did when it began.
++    if (InRenderPass() && !HasAttachments()) {
++      const auto extent = ViewportExtent();
++      if (extent.width > pass_extent_.width || extent.height > pass_extent_.height)
++        InvalidateCurrentPass();
++    }
+   }
+ 
+   void
+@@ -4534,6 +4540,25 @@ public:
+     return false;
+   }
+ 
++  struct Extent {
++    uint32_t width, height;
++  };
++
++  /**
++  FineWine: the lower right corner of all viewports, where a pass without attachments may end.
++  */
++  Extent
++  ViewportExtent() {
++    float width = 0, height = 0;
++    for (unsigned i = 0; i < state_.Rasterizer.NumViewports; i++) {
++      auto &viewport = state_.Rasterizer.viewports[i];
++      width = std::max(width, viewport.TopLeftX + viewport.Width);
++      height = std::max(height, viewport.TopLeftY + viewport.Height);
++    }
++    constexpr float kLargest = 16384; // of a render pass in Metal
++    return {uint32_t(std::ceil(std::min(width, kLargest))), uint32_t(std::ceil(std::min(height, kLargest)))};
++  }
++
+   /**
+   FineWine: that of the attachments. Rendering without any takes the forced count of the rasterizer state.
+   */
+@@ -4636,9 +4661,9 @@ public:
+           return false;
+         }
+         D3D11_ASSERT(state_.Rasterizer.NumViewports);
+-        auto &viewport = state_.Rasterizer.viewports[0];
+-        render_target_width = viewport.Width;
+-        render_target_height = viewport.Height;
++        pass_extent_ = ViewportExtent();
++        render_target_width = pass_extent_.width;
++        render_target_height = pass_extent_.height;
+         sample_count = EffectiveSampleCount();
+         if (!(render_target_width && render_target_height)) {
+           ERR("uav only rendering is enabled but viewport is empty");
+@@ -5068,12 +5093,8 @@ public:
+       });
+     }
+     if (dirty_state.any(DirtyState::Scissors)) {
+-      auto render_target_width = state_.OutputMerger.RenderTargetWidth == 0
+-                                     ? (UINT)state_.Rasterizer.viewports[0].Width
+-                                     : state_.OutputMerger.RenderTargetWidth;
+-      auto render_target_height = state_.OutputMerger.RenderTargetHeight == 0
+-                                      ? (UINT)state_.Rasterizer.viewports[0].Height
+-                                      : state_.OutputMerger.RenderTargetHeight;
++      auto render_target_width = state_.OutputMerger.RenderTargetWidth == 0 ? pass_extent_.width : state_.OutputMerger.RenderTargetWidth;
++      auto render_target_height = state_.OutputMerger.RenderTargetHeight == 0 ? pass_extent_.height : state_.OutputMerger.RenderTargetHeight;
+       auto scissors = AllocateCommandData<WMTScissorRect>(state_.Rasterizer.NumViewports);
+       for (unsigned i = 0; i < state_.Rasterizer.NumViewports; i++) {
+         if (allow_scissor) {
+@@ -5287,6 +5308,7 @@ protected:
+   MTLD3D11Device *device;
+   CommandBufferState cmdbuf_state = CommandBufferState::Idle;
+   CommandBufferState previous_render_pipeline_state = CommandBufferState::Idle;
++  Extent pass_extent_ = {}; // of a pass without attachments
+   // FineWine: how the current geometry or tessellation pipeline reads indices, which it does itself. A draw of the other
+   // kind, or with another format, needs another one although no state has changed.
+   SM50_INDEX_BUFFER_FORMAT pipeline_index_format = SM50_INDEX_BUFFER_FORMAT_NONE;
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 740dccf..3cb6841 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -1612,8 +1612,10 @@ ArgumentEncodingContext::isEncoderSignatureMatched(RenderEncoderData *r0, Render
+     if (a1.load_action != WMTLoadActionLoad)
+       return false;
+   }
+-  // FineWine: without attachments the sample count is a property of the pass.
+-  return attached || r0->default_raster_sample_count == r1->default_raster_sample_count;
++  // FineWine: without attachments the sample count and the size are properties of the pass.
++  return attached || (r0->default_raster_sample_count == r1->default_raster_sample_count &&
++                      r0->render_target_width == r1->render_target_width &&
++                      r0->render_target_height == r1->render_target_height);
+ }
+ 
+ RenderEncoderColorAttachmentData *

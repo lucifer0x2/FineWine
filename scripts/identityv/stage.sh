@@ -32,21 +32,7 @@ case "${2:-}" in
 esac
 SH
 chmod 700 "$IDV_TOOLS/bin/brew"
-# DXMT invokes these two commands through xcrun. Keep other SDK queries intact.
-cat > "$IDV_TOOLS/bin/xcrun" <<'SH'
-#!/bin/bash
-if [ "$1" = -sdk ] && [ "$2" = macosx ]; then
-  case "$3" in
-    metal|metallib)
-      export SDKROOT="$DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
-      tool="$3"
-      shift 3
-      exec "$IDV_METAL_BIN/$tool" "$@" ;;
-  esac
-fi
-exec /usr/bin/xcrun "$@"
-SH
-chmod 700 "$IDV_TOOLS/bin/xcrun"
+install -m 700 "$HERE/xcrun.sh" "$IDV_TOOLS/bin/xcrun"
 export PATH="$IDV_TOOLS/bin:$PATH" PYTHONNOUSERSITE=1
 export PIP_CONFIG_FILE=/dev/null
 profile=(/usr/bin/sandbox-exec -D "WORK=$BUILD_DIR" -D "REPO=$REPO" -f "$HERE/build.sb")

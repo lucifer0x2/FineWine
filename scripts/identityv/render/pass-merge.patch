@@ -1,0 +1,181 @@
+dxmt: join passes across a depth clear and a read-only depth view (FineWine)
+
+Two passes with the same targets became one only if both bound the depth buffer the same
+way and nothing was cleared in between. Unity draws the scene with a read-only view and
+the sky with an ordinary one, and clears depth between the final pass and the user
+interface. Each split costs one more store and load of all targets.
+
+- A read-only and an ordinary view join, unless a shader in one of the passes samples
+  the depth buffer. It would read memory that the joined pass already writes.
+- A plane that the former pass neither tests nor writes and the latter clears is cleared
+  at the start of the joined pass. If the former pass uses it, both stay apart.
+- The last occlusion query of the former pass does not count draws of the latter.
+
+CrossBench3D, 2560x1440, display state "grid": 11.72 to 11.76 ms per frame before, 11.40 and
+11.42 after. Both splits happen once per frame there.
+
+Tests: tests/runtime/d3d11-passes.c.
+
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 20cfbd9..cf01d41 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -4585,6 +4585,7 @@ public:
+         auto pool = WMT::MakeAutoreleasePool();
+         uint32_t dsv_planar_flags = DepthStencilPlanarFlags(dsv.PixelFormat);
+         auto& info = *ctx.startRenderPass(dsv_planar_flags, dsv.ReadOnlyFlags, rtvs.size(), *encoder_argbuf_size.get());
++        info.dsv_used_flags = 0;
+         info.dsv_texture = dsv.Texture.ptr();
+ 
+         for (auto &rtv : rtvs.span()) {
+@@ -4955,6 +4956,7 @@ public:
+         cmd.type = WMTRenderCommandSetDSSO;
+         cmd.dsso = state->GetDepthStencilState(encoder->dsv_planar_flags);
+         cmd.stencil_ref = stencil_ref;
++        encoder->dsv_used_flags |= state->UsedPlanes();
+       });
+     }
+     if (dirty_state.any(DirtyState::RasterizerState)) {
+diff --git a/src/d3d11/d3d11_state_object.cpp b/src/d3d11/d3d11_state_object.cpp
+index f0a61f7..30732fe 100644
+--- a/src/d3d11/d3d11_state_object.cpp
++++ b/src/d3d11/d3d11_state_object.cpp
+@@ -546,6 +546,12 @@ public:
+     return desc_.DepthEnable || desc_.StencilEnable;
+   }
+ 
++  // FineWine: 1 if draws read or write depth, 2 if they do so with stencil.
++  virtual uint32_t UsedPlanes() {
++    const bool depth = desc_.DepthEnable && (desc_.DepthFunc != D3D11_COMPARISON_ALWAYS || desc_.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ZERO);
++    return (depth ? 1 : 0) | (desc_.StencilEnable ? 2 : 0);
++  }
++
+ private:
+   const D3D11_DEPTH_STENCIL_DESC desc_;
+   MTLD3D10DepthStencilState d3d10_;
+diff --git a/src/d3d11/d3d11_state_object.hpp b/src/d3d11/d3d11_state_object.hpp
+index f7c260e..dc45e17 100644
+--- a/src/d3d11/d3d11_state_object.hpp
++++ b/src/d3d11/d3d11_state_object.hpp
+@@ -21,6 +21,7 @@ DEFINE_COM_INTERFACE("b01aaffa-b4d3-478a-91be-6195f215aaba",
+     : public ID3D11DepthStencilState {
+   virtual WMT::DepthStencilState GetDepthStencilState(uint32_t planar_flags) = 0;
+   virtual bool IsEnabled() = 0;
++  virtual uint32_t UsedPlanes() = 0;
+ };
+ 
+ DEFINE_COM_INTERFACE("279a1d66-2fc1-460c-a0a7-a7a5f2b7a48f",
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index a662c21..ca1ec37 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -1444,13 +1444,28 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
+         a1.clear_color = a0.clear_color;
+       }
+ 
+-      r1->depth.load_action = r0->depth.load_action;
+-      r1->depth.clear_depth = r0->depth.clear_depth;
+-      r1->depth.store_action = r0->depth.store_action;
+-      r1->stencil.load_action = r0->stencil.load_action;
+-      r1->stencil.clear_stencil = r0->stencil.clear_stencil;
+-      r1->stencil.store_action = r0->stencil.store_action;
++      // FineWine: a clear of the latter stays (see isEncoderSignatureMatched), and so does what it says about storing.
++      if (r1->depth.load_action != WMTLoadActionClear) {
++        r1->depth.load_action = r0->depth.load_action;
++        r1->depth.clear_depth = r0->depth.clear_depth;
++      }
++      if (r1->stencil.load_action != WMTLoadActionClear) {
++        r1->stencil.load_action = r0->stencil.load_action;
++        r1->stencil.clear_stencil = r0->stencil.clear_stencil;
++      }
++      r1->dsv_used_flags |= r0->dsv_used_flags;
++      r1->dsv_readonly_flags &= r0->dsv_readonly_flags;
+       r1->dsv_sampled |= r0->dsv_sampled;
++      if (r0->use_visibility_result) {
++        // FineWine: the last query of the former would go on counting. The latter sets its own before it draws.
++        auto off = (wmtcmd_render_setvisibilitymode *)allocate_cpu_heap(sizeof(wmtcmd_render_setvisibilitymode), 16);
++        off->type = WMTRenderCommandSetVisibilityMode;
++        off->mode = WMTVisibilityResultModeDisabled;
++        off->offset = 0;
++        off->next.set(nullptr);
++        r0->cmd_tail->next.set(off);
++        r0->cmd_tail = (wmtcmd_base *)off;
++      }
+ 
+       if ((void *)r0->cmd_tail != &r0->cmd_head) {
+         r0->cmd_tail->next.set(r1->cmd_head.next.get());
+@@ -1532,8 +1547,6 @@ ArgumentEncodingContext::isEncoderSignatureMatched(RenderEncoderData *r0, Render
+     return false;
+   if (r0->dsv_planar_flags != r1->dsv_planar_flags)
+     return false;
+-  if (r0->dsv_readonly_flags != r1->dsv_readonly_flags)
+-    return false;
+   if (r0->render_target_array_length != r1->render_target_array_length)
+     return false;
+   /**
+@@ -1543,32 +1556,29 @@ ArgumentEncodingContext::isEncoderSignatureMatched(RenderEncoderData *r0, Render
+   */
+   if (r0->allocated_argbuf != r1->allocated_argbuf)
+     return false;
+-  if (r0->dsv_planar_flags & 1) {
+-    if (r0->depth.attachment != r1->depth.attachment)
++  // FineWine: what a shader samples is in memory, not in the tile. As long as nobody samples the depth buffer, passes that
++  // bind it read-only and passes that write to it can be one.
++  const bool sampled = r0->dsv_sampled || r1->dsv_sampled;
++  auto planeMatched = [&](unsigned plane, auto &a0, auto &a1) {
++    if (!(r0->dsv_planar_flags & plane))
++      return true;
++    if (a1.load_action == WMTLoadActionClear)
++      // The former does not use what is cleared, so it can as well be cleared at the start. A clear may have given the
++      // texture new memory. It is the same view all the same, and nobody can ask for the old one.
++      return !(r0->dsv_used_flags & plane) && !sampled && a0.attachment && a1.attachment &&
++             a0.attachment->allocation->descriptor == a1.attachment->allocation->descriptor &&
++             a0.attachment->key == a1.attachment->key;
++    if (a0.attachment != a1.attachment)
+       return false;
+-    if (r0->dsv_readonly_flags & 1) {
+-      if (r1->depth.load_action == WMTLoadActionClear)
+-        return false;
+-    } else {
+-      if (r0->depth.store_action != WMTStoreActionStore)
+-        return false;
+-      if (r1->depth.load_action != WMTLoadActionLoad)
+-        return false;
+-    }
+-  }
+-  if (r0->dsv_planar_flags & 2) {
+-    if (r0->stencil.attachment != r1->stencil.attachment)
++    const bool readonly0 = r0->dsv_readonly_flags & plane, readonly1 = r1->dsv_readonly_flags & plane;
++    if (readonly0 && readonly1)
++      return true;
++    if (readonly0 != readonly1 && sampled)
+       return false;
+-    if (r0->dsv_readonly_flags & 2) {
+-      if (r1->stencil.load_action == WMTLoadActionClear)
+-        return false;
+-    } else {
+-      if (r0->stencil.store_action != WMTStoreActionStore)
+-        return false;
+-      if (r1->stencil.load_action != WMTLoadActionLoad)
+-        return false;
+-    }
+-  }
++    return a0.store_action == WMTStoreActionStore && a1.load_action == WMTLoadActionLoad;
++  };
++  if (!planeMatched(1, r0->depth, r1->depth) || !planeMatched(2, r0->stencil, r1->stencil))
++    return false;
+   for (unsigned i = 0; i < r0->render_target_count; i++) {
+     auto &a0 = r0->colors[i];
+     auto &a1 = r1->colors[i];
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index 61e65c8..9e28ff1 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -209,6 +209,7 @@ struct RenderEncoderData : EncoderData {
+   void *allocated_argbuf_mapping;
+   uint8_t dsv_planar_flags;
+   uint8_t dsv_readonly_flags;
++  uint8_t dsv_used_flags = 3; // FineWine: planes that a draw may test or write. The passes of the application begin with none.
+   bool dsv_sampled = false;   // FineWine: a shader also has the depth buffer as a resource, which needs a read-only view.
+   const Texture *dsv_texture = nullptr;
+   uint8_t render_target_count;

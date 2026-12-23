@@ -51,8 +51,8 @@ for test in "$@"; do
         fill) run code-cache.exe fill 1500 700; run code-cache.exe fill 6000 700 ;;
         waits) run waits.exe ;;
         draws) for round in 1 2 3; do
-                run draws.exe | sed 's/^/write-combined: /'
-                PERF_CACHED=1 run draws.exe | sed 's/^/cached:         /'
+                run draws.exe | sed 's/^/as it is:             /' # write-combined only with a DXMT from before cached-dynamic.patch
+                PERF_CACHED=1 run draws.exe | sed 's/^/never write-combined: /'
             done ;;
     esac
 done

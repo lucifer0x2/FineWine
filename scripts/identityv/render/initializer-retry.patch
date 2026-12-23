@@ -1,0 +1,189 @@
+dxmt: uploads are not lost when their heap is full (FineWine)
+
+The content of new textures and buffers is collected in a heap of 1 MB. When it was full,
+what was there was sent off and the resource should have had a second try, but `continue`
+left a do-while loop instead. The resource kept whatever its memory held. Now it tries
+twice.
+
+Tests: tests/runtime/d3d11-texture-init.c.
+
+diff --git a/src/dxmt/dxmt_resource_initializer.cpp b/src/dxmt/dxmt_resource_initializer.cpp
+index b961a6a..b8ac5ec 100644
+--- a/src/dxmt/dxmt_resource_initializer.cpp
++++ b/src/dxmt/dxmt_resource_initializer.cpp
+@@ -25,6 +25,10 @@
+ 
+ namespace dxmt {
+ 
++// FineWine: when the heap is full, what is there is sent off and the resource gets a second attempt with an empty one. These
++// macros used to leave a do-while loop with their `continue`, so the resource kept whatever its memory held.
++constexpr unsigned kAttempts = 2;
++
+ #define ALLOC_BLIT(type, cmd)                                                                                          \
+   type *cmd = nullptr;                                                                                                 \
+   if (!allocateBlit(&cmd)) {                                                                                           \
+@@ -81,7 +85,7 @@ uint64_t
+ ResourceInitializer::initWithZero(BufferAllocation *buffer, uint64_t offset, uint64_t length) {
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+ 
+-  do {
++  for (unsigned attempt = 0; attempt < kAttempts; attempt++) {
+     RETAIN(buffer);
+     ALLOC_BLIT(wmtcmd_blit_fillbuffer, fill);
+     fill->type = WMTBlitCommandFillBuffer;
+@@ -90,9 +94,10 @@ ResourceInitializer::initWithZero(BufferAllocation *buffer, uint64_t offset, uin
+     fill->length = length;
+     fill->value = 0;
+ 
+-  } while (0);
++    return current_seq_id_;
++  }
+ 
+-  return current_seq_id_;
++  return failed();
+ }
+ 
+ uint64_t
+@@ -103,7 +108,7 @@ ResourceInitializer::initDepthStencilWithZero(
+   auto height_sub = std::max(1u, texture->height() >> level);
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+-  do {
++  for (unsigned attempt = 0; attempt < kAttempts; attempt++) {
+     RETAIN(allocation);
+     ALLOC_CLEAR(info);
+ 
+@@ -127,9 +132,10 @@ ResourceInitializer::initDepthStencilWithZero(
+       info->stencil.level = level;
+     }
+ 
+-  } while (0);
++    return current_seq_id_;
++  }
+ 
+-  return current_seq_id_;
++  return failed();
+ }
+ 
+ uint64_t
+@@ -140,7 +146,7 @@ ResourceInitializer::initRenderTargetWithZero(
+   auto height_sub = std::max(1u, texture->height() >> level);
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+-  do {
++  for (unsigned attempt = 0; attempt < kAttempts; attempt++) {
+     RETAIN(allocation);
+     ALLOC_CLEAR(info);
+ 
+@@ -154,9 +160,10 @@ ResourceInitializer::initRenderTargetWithZero(
+     info->colors[0].slice = slice;
+     info->colors[0].level = level;
+ 
+-  } while (0);
++    return current_seq_id_;
++  }
+ 
+-  return current_seq_id_;
++  return failed();
+ }
+ 
+ uint64_t
+@@ -205,7 +212,7 @@ ResourceInitializer::initWithZero(
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+ 
+-  do {
++  for (unsigned attempt = 0; attempt < kAttempts; attempt++) {
+     ALLOC_ZERO(zero, total_bytes_needed);
+     RETAIN(allocation);
+     ALLOC_BLIT(wmtcmd_blit_copy_from_buffer_to_texture, copy);
+@@ -221,9 +228,10 @@ ResourceInitializer::initWithZero(
+     copy->level = level;
+     copy->origin = {0, 0, 0};
+ 
+-  } while (0);
++    return current_seq_id_;
++  }
+ 
+-  return current_seq_id_;
++  return failed();
+ }
+ 
+ uint64_t
+@@ -274,7 +282,7 @@ ResourceInitializer::initWithData(
+   size_t total_bytes_needed = bytes_per_image_needed * depth_sub;
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+-  do {
++  for (unsigned attempt = 0; attempt < kAttempts; attempt++) {
+     RETAIN(allocation);
+     ALLOC_BLIT(wmtcmd_blit_copy_from_buffer_to_texture, copy);
+     ALLOC_GPU(temp, total_bytes_needed);
+@@ -306,9 +314,10 @@ ResourceInitializer::initWithData(
+     copy->level = level;
+     copy->origin = {0, 0, 0};
+ 
+-  } while (0);
++    return current_seq_id_;
++  }
+ 
+-  return current_seq_id_;
++  return failed();
+ }
+ 
+ uint64_t
+@@ -326,7 +335,7 @@ ResourceInitializer::initDepthStencilWithData(
+   size_t stencil_bytes_per_image = stencil_bytes_per_row * height_sub;
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+-  do {
++  for (unsigned attempt = 0; attempt < kAttempts; attempt++) {
+     RETAIN(allocation);
+     ALLOC_BLIT(wmtcmd_blit_copy_from_buffer_to_texture_withblitoption, depth_copy);
+     ALLOC_BLIT(wmtcmd_blit_copy_from_buffer_to_texture_withblitoption, stencil_copy);
+@@ -376,8 +385,15 @@ ResourceInitializer::initDepthStencilWithData(
+     stencil_copy->origin = {0, 0, 0};
+     stencil_copy->options = WMTBlitOptionStencilFromDepthStencil;
+ 
+-  } while (0);
++    return current_seq_id_;
++  }
++
++  return failed();
++}
+ 
++uint64_t
++ResourceInitializer::failed() {
++  ERR("ResourceInitializer: no memory, a resource keeps what its memory held");
+   return current_seq_id_;
+ }
+ 
+@@ -485,6 +501,8 @@ ResourceInitializer::allocateZeroBuffer(size_t size) {
+     buffer_info.memory.set(nullptr);
+     buffer_info.options = WMTResourceStorageModePrivate | WMTResourceHazardTrackingModeUntracked;
+     zero_buffer_ = device_.newBuffer(buffer_info);
++    if (!zero_buffer_)
++      return {};
+     zero_buffer_size_ = size;
+ 
+     fill->type = WMTBlitCommandFillBuffer;
+diff --git a/src/dxmt/dxmt_resource_initializer.hpp b/src/dxmt/dxmt_resource_initializer.hpp
+index 187df0b..ca40025 100644
+--- a/src/dxmt/dxmt_resource_initializer.hpp
++++ b/src/dxmt/dxmt_resource_initializer.hpp
+@@ -70,6 +70,7 @@ public:
+ 
+ private:
+   uint64_t flushInternal();
++  uint64_t failed();
+ 
+   uint64_t initDepthStencilWithData(
+       const Texture *texture, TextureAllocation *allocation, uint32_t slice, uint32_t level, const void *data,
+@@ -114,6 +115,7 @@ private:
+       blit_cmd_tail->next.set(ptr);
+       blit_cmd_tail = ptr;
+       ptr->next.set(nullptr);
++      ptr->type = WMTBlitCommandNop; // FineWine: until the caller has everything it needs
+       *p = (T *)ptr;
+       return true;
+     }

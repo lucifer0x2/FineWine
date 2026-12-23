@@ -1,0 +1,547 @@
+d3d11: compression for typeless render targets (FineWine)
+
+Every typeless texture was made with the usage PixelFormatView, and Metal then keeps it
+without lossless compression. Unity makes nearly all of its render targets typeless. A
+target without a UAV, initial data or sharing now starts without that usage, in the
+format its family is mostly viewed as.
+
+The first view of another format moves the content into a texture that has the usage, at
+the next use on any context, once and never back. A format with and without sRGB counts as
+one. A resolve writes the format that the program asks for.
+
+Left as they were: textures with a UAV, because ShaderWrite alone switches compression
+off, textures with initial data, shared ones, depth, and R32, where a pass that reads many
+points of a copy of the depth got slower with compression.
+
+Tests: tests/runtime/d3d11-typeless-views.c. Its 2721 hashes are those of the runtime
+without this patch.
+
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index cf01d41..43f72a6 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -854,6 +854,7 @@ public:
+         }
+         return ClearRenderTargetView(rtv, Color);
+       }
++      SettleFormat(rtv->texture_);
+       InvalidateCurrentPass(true);
+       EmitST([texture = rtv->texture(), view = rtv->viewId(), plane = rtv->description().DepthPlane](ArgumentEncodingContext &enc) {
+         enc.clear_rt_cmd.begin(texture, view, plane);
+@@ -965,6 +966,7 @@ public:
+       if (desc.ViewDimension == D3D11_SRV_DIMENSION_BUFFER || desc.ViewDimension == D3D11_SRV_DIMENSION_BUFFEREX) {
+         return;
+       }
++      SettleFormat(srv->texture_);
+       SwitchToBlitEncoder(CommandBufferState::BlitEncoderActive);
+       EmitOP([tex = srv->texture(), viewId = srv->viewId()](ArgumentEncodingContext &enc) {
+         // workaround: mipmap generation of a8unorm is borked, so use a r8unorm view
+@@ -1018,6 +1020,11 @@ public:
+       ERR("ResolveSubresource: invalid format ", Format);
+       return;
+     }
++    for (auto resource : {pSrcResource, pDstResource}) {
++      auto texture = GetResourceCommon(resource)->texture_.ptr();
++      texture->admitFormat(format_desc.PixelFormat, device->GetDXMTDevice().queue().initializer);
++      SettleFormat(texture);
++    }
+     InvalidateCurrentPass();
+     if (device->depthTrace.flow && GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+       auto src = GetTexture(pSrcResource);
+@@ -2910,6 +2917,7 @@ public:
+             continue;
+           BoundRTVs[rtv_index] = rtv;
+           should_invalidate_pass = true;
++          SettleFormat(rtv->texture_);
+           OMResolveSRVHazard(rtv);
+         } else {
+           if (BoundRTVs[rtv_index]) {
+@@ -3653,6 +3661,7 @@ public:
+         if (!replaced)
+           continue;
+         entry.SRV = pView;
++        SettleFormat(pView->texture_);
+         if (auto buffer = entry.SRV->buffer()) {
+           EmitST([=, buffer = std::move(buffer), viewId = pView->viewId(),
+                 slice = pView->bufferSlice()](ArgumentEncodingContext &enc) mutable {
+@@ -4408,6 +4417,18 @@ public:
+     return false;
+   }
+ 
++  /**
++  FineWine: before a view of the texture is used. A view of another format may have been made after the texture was in use, then
++  its content has to move first. See dxmt_texture_format.cpp.
++  */
++  void
++  SettleFormat(Texture *texture) {
++    if (likely(!texture || !texture->formatPending(GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)))
++      return;
++    InvalidateCurrentPass(true);
++    EmitOP([texture = Rc(texture)](ArgumentEncodingContext &enc) { enc.settleFormat(texture); });
++  }
++
+   /**
+   Render pipeline can be invalidate by reasons:
+   - shader program changes
+@@ -4443,6 +4464,7 @@ public:
+   ClearRenderTargetView(D3D11RenderTargetView *pRenderTargetView, const FLOAT ColorRGBA[4]) {
+     if (device->depthTrace.flow && GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+       device->depthTrace.transfer("reset", pRenderTargetView->texture_);
++    SettleFormat(pRenderTargetView->texture_);
+     InvalidateCurrentPass();
+     auto clear_color = WMTClearColor{ColorRGBA[0], ColorRGBA[1], ColorRGBA[2], ColorRGBA[3]};
+     auto &props = pRenderTargetView->description();
+@@ -5145,6 +5167,13 @@ public:
+ 
+   void
+   RestoreEncodingContextState() {
++    // FineWine: this can be another list than the one that settled the views when they were bound.
++    for (auto &rtv : state_.OutputMerger.RTVs)
++      SettleFormat(rtv ? rtv->texture_ : nullptr);
++    for (auto &stage : state_.ShaderStages)
++      for (const auto &[slot, entry] : stage.SRVs)
++        SettleFormat(entry.SRV->texture_);
++
+     for (const auto &[slot, element] : state_.InputAssembler.VertexBuffers) {
+       EmitST([=, buffer = element.Buffer->buffer(), offset = element.Offset,
+             stride = element.Stride](ArgumentEncodingContext &enc) mutable {
+diff --git a/src/d3d11/d3d11_resource.hpp b/src/d3d11/d3d11_resource.hpp
+index 2a86ff5..0697faf 100644
+--- a/src/d3d11/d3d11_resource.hpp
++++ b/src/d3d11/d3d11_resource.hpp
+@@ -146,6 +146,8 @@ struct D3D11ResourceCommon : ID3D11Resource {
+     return buffer_;
+   }
+   const Rc<Texture> &texture() const {
++    if (texture_)
++      texture_->markUsed();
+     return texture_;
+   }
+   uint32_t bindFlags() const {
+diff --git a/src/d3d11/d3d11_texture_device.cpp b/src/d3d11/d3d11_texture_device.cpp
+index 0647de1..c85553e 100644
+--- a/src/d3d11/d3d11_texture_device.cpp
++++ b/src/d3d11/d3d11_texture_device.cpp
+@@ -193,6 +193,7 @@ public:
+     if (!ppView) {
+       return S_FALSE;
+     }
++    this->texture_->admitFormat(descriptor.format, this->m_parent->GetDXMTDevice().queue().initializer);
+     *ppView = ref(new TextureRTV(descriptor, descriptor.format, &finalDesc, this, this->m_parent, attachment_desc));
+     return S_OK;
+   };
+@@ -251,6 +252,7 @@ public:
+     if (!ppView) {
+       return S_FALSE;
+     }
++    this->texture_->admitFormat(descriptor.format, this->m_parent->GetDXMTDevice().queue().initializer);
+     *ppView = ref(new TextureSRV(descriptor, &finalDesc, this, this->m_parent));
+     return S_OK;
+   };
+@@ -368,6 +370,13 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
+                             !(finalDesc.MiscFlags & D3D11_RESOURCE_MISC_TEXTURECUBE);
+   auto texture = Rc<Texture>(new Texture(info, pDevice->GetMTLDevice()));
+ 
++  // FineWine: compression for typeless render targets. Another process may make any view, a UAV keeps compression off anyway,
++  // and depth formats keep it with the flag. A copy between two multisampled textures needs the same Metal format.
++  constexpr UINT shared = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
++  if ((info.usage & WMTTextureUsagePixelFormatView) && (finalDesc.BindFlags & D3D11_BIND_RENDER_TARGET) && !pInitialData &&
++      info.sample_count == 1 && !(finalDesc.BindFlags & (D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_DEPTH_STENCIL)) && !(finalDesc.MiscFlags & shared))
++    texture->openFormat();
++
+   MTL_DXGI_FORMAT_DESC format_desc;
+   MTLQueryDXGIFormat(pDevice->GetMTLDevice(), finalDesc.Format, format_desc);
+ 
+diff --git a/src/d3d11/d3d11_view.hpp b/src/d3d11/d3d11_view.hpp
+index df2b455..99b4337 100644
+--- a/src/d3d11/d3d11_view.hpp
++++ b/src/d3d11/d3d11_view.hpp
+@@ -55,6 +55,8 @@ struct D3D11ShaderResourceView : ID3D11ShaderResourceView1 {
+   };
+   Rc<Texture>
+   texture() const {
++    if (texture_)
++      texture_->markUsed();
+     return texture_;
+   };
+   uint64_t
+@@ -94,6 +96,8 @@ struct D3D11UnorderedAccessView : ID3D11UnorderedAccessView1 {
+   };
+   Rc<Texture>
+   texture() const {
++    if (texture_)
++      texture_->markUsed();
+     return texture_;
+   };
+   uint64_t
+@@ -135,6 +139,8 @@ struct D3D11RenderTargetView : ID3D11RenderTargetView1 {
+   };
+   Rc<Texture>
+   texture() const {
++    if (texture_)
++      texture_->markUsed();
+     return texture_;
+   };
+   uint64_t
+@@ -170,6 +176,8 @@ struct D3D11DepthStencilView : ID3D11DepthStencilView {
+   };
+   Rc<Texture>
+   texture() const {
++    if (texture_)
++      texture_->markUsed();
+     return texture_;
+   };
+   uint64_t
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index ca1ec37..522fb1e 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -1646,6 +1646,11 @@ ArgumentEncodingContext::isResolveSignatureMatched(RenderEncoderData *render, Re
+     auto &descriptor_src = resolve->src->allocation->descriptor;
+     auto &descriptor_dst = resolve->dst->allocation->descriptor;
+     auto color_format = descriptor_src->pixelFormat(color.attachment->key);
++    // FineWine: resolving in the format of the pass needs a view of it on both textures, see dxmt_texture_format.cpp.
++    if (Forget_sRGB(ORIGINAL_FORMAT(color_format)) !=
++            Forget_sRGB(ORIGINAL_FORMAT(descriptor_src->pixelFormat(resolve->src->key))) &&
++        !(resolve->src->allocation->anyFormat() && resolve->dst->allocation->anyFormat()))
++      continue;
+     auto view_src_in_color_format = descriptor_src->checkViewUseFormat(resolve->src->key, color_format);
+     if (color.attachment->key == view_src_in_color_format) {
+       auto view_dst_in_color_format = descriptor_dst->checkViewUseFormat(resolve->dst->key, color_format);
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index 9e28ff1..bef7c93 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -719,6 +719,8 @@ public:
+       Rc<Texture> &&texture, uint64_t viewId, unsigned arrayLength, unsigned flag, float depth, uint8_t stencil
+   );
+   void resolveTexture(Rc<Texture> &&src, TextureViewKey src_view, Rc<Texture> &&dst, TextureViewKey dst_view);
++  // FineWine: moves a texture to an allocation whose views may have any format of its family.
++  void settleFormat(const Rc<Texture> &texture);
+ 
+   RenderEncoderData *startRenderPass(
+       uint8_t dsv_planar_flags, uint8_t dsv_readonly_flags, uint8_t render_target_count, uint64_t argument_buffer_size
+diff --git a/src/dxmt/dxmt_texture.cpp b/src/dxmt/dxmt_texture.cpp
+index 0e5b4bd..6af12de 100644
+--- a/src/dxmt/dxmt_texture.cpp
++++ b/src/dxmt/dxmt_texture.cpp
+@@ -19,6 +19,7 @@
+ #include "dxmt_texture.hpp"
+ #include "dxmt_residency.hpp"
+ #include "wsi_platform.hpp"
++#include "log/log.hpp"
+ #include <atomic>
+ #include <cassert>
+ 
+@@ -79,6 +80,7 @@ TextureAllocation::TextureAllocation(
+ ) :
+     descriptor(descriptor),
+     obj_(std::move(texture)),
++    any_format_(textureDescriptor.usage & WMTTextureUsagePixelFormatView),
+     flags_(flags) {
+   mappedMemory = nullptr;
+   gpuResourceID = textureDescriptor.gpu_resource_id;
+@@ -104,7 +106,10 @@ Texture::prepareAllocationViews(TextureAllocation *allocation) {
+   }
+   std::shared_lock<dxmt::shared_mutex> lock(mutex_);
+   for (unsigned version = allocation->version_; version < version_; version++) {
+-    allocation->cached_view_.push_back(new TextureView(allocation, version, viewDescriptors_[version]));
++    // FineWine: without those it was not made for, see dxmt_texture_format.cpp.
++    allocation->cached_view_.push_back(
++        admitsView(allocation, version) ? new TextureView(allocation, version, viewDescriptors_[version]) : nullptr
++    );
+   }
+   allocation->version_ = version_;
+ }
+@@ -135,6 +140,7 @@ Texture::createView(TextureViewDescriptor const &descriptor) {
+ 
+ Texture::Texture(const WMTTextureInfo &descriptor, WMT::Device device) :
+     info_(descriptor),
++    format_(descriptor.pixel_format),
+     device_(device) {
+ 
+   viewDescriptors_.push_back({
+@@ -153,6 +159,7 @@ Texture::Texture(
+     unsigned bytes_per_image, unsigned bytes_per_row, const WMTTextureInfo &descriptor, WMT::Device device
+ ) :
+     info_(descriptor),
++    format_(descriptor.pixel_format),
+     bytes_per_image_(bytes_per_image),
+     bytes_per_row_(bytes_per_row),
+     device_(device) {
+@@ -175,8 +182,16 @@ Texture::Texture(
+ 
+ Rc<TextureAllocation>
+ Texture::allocate(Flags<TextureAllocationFlag> flags) {
++  return allocate(flags, format_, any_format_);
++}
++
++Rc<TextureAllocation>
++Texture::allocate(Flags<TextureAllocationFlag> flags, WMTPixelFormat format, bool any_format) {
+   WMTResourceOptions options = WMTResourceHazardTrackingModeUntracked;
+   WMTTextureInfo info = info_; // copy
++  info.pixel_format = format;
++  if (any_format)
++    info.usage = WMTTextureUsage(info.usage | WMTTextureUsagePixelFormatView);
+   info.mach_port = 0;
+   if (flags.test(TextureAllocationFlag::CpuWriteCombined)) {
+     options |= WMTResourceOptionCPUCacheModeWriteCombined;
+@@ -257,7 +272,15 @@ Texture::view(TextureViewKey key, TextureAllocation* allocation) {
+   if (unlikely(allocation->version_ != version_)) {
+     prepareAllocationViews(allocation);
+   }
+-  return *allocation->cached_view_[key.index];
++  auto &view = allocation->cached_view_[key.index];
++  if (unlikely(!view)) {
++    // FineWine: only without memory for settleFormat, or if a use of the texture forgets it. Metal makes the view all the same
++    // unless its validation layer is on.
++    WARN("A view of a texture whose memory was made for another format");
++    std::shared_lock<dxmt::shared_mutex> lock(mutex_);
++    view = new TextureView(allocation, key.index, viewDescriptors_[key.index]);
++  }
++  return *view;
+ }
+ 
+ TextureViewKey Texture::checkViewUseArray(TextureViewKey key, bool isArray) {
+diff --git a/src/dxmt/dxmt_texture.hpp b/src/dxmt/dxmt_texture.hpp
+index 81ffcec..fd3623b 100644
+--- a/src/dxmt/dxmt_texture.hpp
++++ b/src/dxmt/dxmt_texture.hpp
+@@ -24,6 +24,7 @@
+ #include "rc/util_rc_ptr.hpp"
+ #include "thread.hpp"
+ #include "util_flags.hpp"
++#include "util_likely.hpp"
+ #include "util_svector.hpp"
+ 
+ namespace dxmt {
+@@ -82,6 +83,7 @@ struct TextureViewKey {
+   }
+ };
+ 
++class ResourceInitializer;
+ class Texture;
+ class TextureAllocation;
+ 
+@@ -145,6 +147,12 @@ public:
+     return flags_;
+   }
+ 
++  // FineWine: it was made for views of any format of its family.
++  bool
++  anyFormat() const {
++    return any_format_;
++  }
++
+   Texture *descriptor;
+   void *mappedMemory;
+   uint64_t gpuResourceID;
+@@ -169,6 +177,7 @@ private:
+   WMT::Reference<WMT::Texture> obj_;
+   WMT::Reference<WMT::Buffer> buffer_;
+   uint32_t version_ = 0;
++  bool any_format_ = false;
+   Flags<TextureAllocationFlag> flags_;
+   small_vector<TextureViewRef, 4> cached_view_;
+ };
+@@ -195,7 +204,7 @@ public:
+ 
+   WMTPixelFormat
+   pixelFormat() const {
+-    return info_.pixel_format;
++    return format_;
+   }
+ 
+   WMTTextureType
+@@ -289,11 +298,40 @@ public:
+ 
+   Rc<TextureAllocation> rename(Rc<TextureAllocation> &&newAllocation);
+ 
++  // FineWine: lossless compression for typeless textures, see dxmt_texture_format.cpp.
++  // openFormat: right after construction. admitFormat: before a view of this format is made.
++  void openFormat();
++  void admitFormat(WMTPixelFormat format, ResourceInitializer &initializer);
++  // Before a command takes the texture, from any thread.
++  void
++  markUsed() {
++    if (unlikely(format_state_.load(std::memory_order_acquire) == FormatState::Open))
++      closeUnusedFormat();
++  }
++  // The content has to move to an allocation for all formats. With `take`, only one caller hears it.
++  bool
++  formatPending(bool take) {
++    return unlikely(format_pending_.load(std::memory_order_acquire)) &&
++           (!take || format_pending_.exchange(false, std::memory_order_acq_rel));
++  }
++
+   Texture(const WMTTextureInfo &info, WMT::Device device);
+ 
+   Texture(unsigned bytes_per_image, unsigned bytes_per_row, const WMTTextureInfo &info, WMT::Device device);
+ 
+ private:
++  enum class FormatState : uint8_t { Fixed, Open, Used };
++  void closeUnusedFormat();
++  bool admitsView(const TextureAllocation *allocation, unsigned version) const;
++  Rc<TextureAllocation> allocate(Flags<TextureAllocationFlag> flags, WMTPixelFormat format, bool any_format);
++  // Set by openFormat before anyone else has the texture, changed under the lock, read anywhere.
++  std::atomic<FormatState> format_state_ = {FormatState::Fixed};
++  std::atomic<WMTPixelFormat> format_;
++  std::atomic<bool> any_format_ = {false};
++  std::atomic<bool> format_pending_ = {false};
++  bool typeless_ = false;
++  bool viewed_ = false; // under the lock
++
+   void prepareAllocationViews(TextureAllocation* allocation);
+ 
+   WMTTextureInfo info_;
+diff --git a/src/dxmt/dxmt_texture_format.cpp b/src/dxmt/dxmt_texture_format.cpp
+new file mode 100644
+index 0000000..e600ef5
+--- /dev/null
++++ b/src/dxmt/dxmt_texture_format.cpp
+@@ -0,0 +1,133 @@
++/* FineWine: compression of textures that Direct3D calls typeless.
++ *
++ * MTLTextureUsagePixelFormatView switches lossless compression off. A typeless render target therefore starts without it, and
++ * its views decide: views of one format, linear or sRGB, never need it (Metal allows those). While nothing has used the texture,
++ * the first view may also choose its format. A view of a second format brings the flag back with a new allocation, and if the
++ * texture was in use by then, the immediate or deferred context that uses the view moves the content (settleFormat). */
++#include "dxmt_context.hpp"
++#include "dxmt_format.hpp"
++#include "dxmt_resource_initializer.hpp"
++#include "dxmt_texture.hpp"
++#include "log/log.hpp"
++
++namespace dxmt {
++
++static WMTPixelFormat
++Linear(WMTPixelFormat format) {
++  return Forget_sRGB(ORIGINAL_FORMAT(format));
++}
++
++void
++Texture::openFormat() {
++  // What such textures are mostly viewed as. A wrong guess costs one more allocation.
++  auto format = info_.pixel_format;
++  switch (format) {
++  case WMTPixelFormatR8Uint: format = WMTPixelFormatR8Unorm; break;
++  case WMTPixelFormatRG8Uint: format = WMTPixelFormatRG8Unorm; break;
++  case WMTPixelFormatR16Uint: format = WMTPixelFormatR16Float; break;
++  case WMTPixelFormatRG16Uint: format = WMTPixelFormatRG16Float; break;
++  // Mostly a copy of the depth, which compresses badly. A full-screen pass that reads it once gains at most 0.05 ms at 2560x1440,
++  // one that reads 12 points up to 400 pixels away takes 2.5 times as long (M3 Pro), so it stays as it is.
++  case WMTPixelFormatR32Uint: return;
++  case WMTPixelFormatRG32Uint: format = WMTPixelFormatRG32Float; break;
++  case WMTPixelFormatRGBA32Uint: format = WMTPixelFormatRGBA32Float; break;
++  case WMTPixelFormatRGB10A2Uint: format = WMTPixelFormatRGB10A2Unorm; break;
++  default: break;
++  }
++  format_ = format;
++  viewDescriptors_[0].format = format;
++  info_.usage = WMTTextureUsage(info_.usage & ~WMTTextureUsagePixelFormatView);
++  typeless_ = true;
++  format_state_ = FormatState::Open;
++}
++
++void
++Texture::closeUnusedFormat() {
++  std::unique_lock<dxmt::shared_mutex> lock(mutex_);
++  if (format_state_ == FormatState::Open)
++    format_state_ = FormatState::Used;
++}
++
++void
++Texture::admitFormat(WMTPixelFormat format, ResourceInitializer &initializer) {
++  if (format_state_ == FormatState::Fixed)
++    return;
++  std::unique_lock<dxmt::shared_mutex> lock(mutex_);
++  const FormatState state = format_state_;
++  const bool first = state == FormatState::Open && !viewed_;
++  viewed_ = true;
++  if (state == FormatState::Fixed || Linear(format) == Linear(format_))
++    return;
++
++  if (state == FormatState::Used) {
++    any_format_ = true;
++    format_state_ = FormatState::Fixed;
++    format_pending_ = true;
++    return;
++  }
++  // No command knows the texture yet, so another allocation only has to be zero again.
++  auto fresh = first ? allocate(current_->flags(), ORIGINAL_FORMAT(format), false) : allocate(current_->flags(), format_, true);
++  if (!fresh->texture()) {
++    WARN("No memory for a texture of another format, the one there is stays");
++    return;
++  }
++  if (first) {
++    format_ = ORIGINAL_FORMAT(format);
++    viewDescriptors_[0].format = format_;
++  } else {
++    any_format_ = true;
++  }
++  current_ = std::move(fresh);
++  for (unsigned slice = 0; slice < arrayLength(); slice++)
++    for (unsigned level = 0; level < miplevelCount(); level++)
++      initializer.initWithZero(this, current_.ptr(), slice, level);
++  if (any_format_)
++    format_state_ = FormatState::Fixed;
++}
++
++// An allocation from before settleFormat does not get the views it was not made for.
++bool
++Texture::admitsView(const TextureAllocation *allocation, unsigned version) const {
++  return !typeless_ || allocation->anyFormat() || Linear(viewDescriptors_[version].format) == Linear(format_);
++}
++
++void
++ArgumentEncodingContext::settleFormat(const Rc<Texture> &texture) {
++  Rc<TextureAllocation> old = texture->current();
++  if (old->anyFormat()) { // another context was first
++    texture->formatPending(true);
++    return;
++  }
++  auto fresh = texture->allocate(old->flags());
++  if (!fresh->texture()) {
++    WARN("No memory to move a texture that is viewed in a second format");
++    return; // Texture::view makes the view on the old one
++  }
++  const unsigned slices = texture->arrayLength(), levels = texture->miplevelCount();
++  startBlitPass();
++  std::vector<WMT::Texture> sources;
++  for (unsigned slice = 0; slice < slices; slice++)
++    for (unsigned level = 0; level < levels; level++)
++      sources.push_back(access(texture, level, slice, ResourceAccess::Read));
++  texture->rename(std::move(fresh));
++  texture->formatPending(true); // whatever is recorded from now on is encoded after this
++  for (unsigned slice = 0; slice < slices; slice++) {
++    for (unsigned level = 0; level < levels; level++) {
++      auto target = access(texture, level, slice, ResourceAccess::Write);
++      auto &cmd = encodeBlitCommand<wmtcmd_blit_copy_from_texture_to_texture>();
++      cmd.type = WMTBlitCommandCopyFromTextureToTexture;
++      cmd.src = sources[slice * levels + level];
++      cmd.src_slice = cmd.dst_slice = slice;
++      cmd.src_level = cmd.dst_level = level;
++      cmd.src_origin = cmd.dst_origin = {0, 0, 0};
++      cmd.src_size = {
++          std::max(texture->width() >> level, 1u), std::max(texture->height() >> level, 1u),
++          std::max(texture->depth() >> level, 1u)
++      };
++      cmd.dst = target;
++    }
++  }
++  endPass();
++}
++
++} // namespace dxmt
+diff --git a/src/dxmt/meson.build b/src/dxmt/meson.build
+index 9d5bfe2..a30104a 100644
+--- a/src/dxmt/meson.build
++++ b/src/dxmt/meson.build
+@@ -8,6 +8,7 @@ dxmt_src = [
+   'dxmt_device.cpp',
+   'dxmt_buffer.cpp',
+   'dxmt_texture.cpp',
++  'dxmt_texture_format.cpp',
+   'dxmt_context.cpp',
+   'dxmt_dynamic.cpp',
+   'dxmt_staging.cpp',

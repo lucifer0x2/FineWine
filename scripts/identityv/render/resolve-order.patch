@@ -1,0 +1,25 @@
+dxmt: a resolve does not overtake a copy into its target (FineWine)
+
+DXMT moves a resolve up into the render pass that drew its source. A copy into the target
+of the resolve could lie in between, then it ran after the resolve and replaced its
+result. Look at everything the resolve waits for. If any of it comes after the render
+pass, the resolve stays where it is.
+
+Tests: tests/runtime/d3d11-pass-order.c, resolve.
+
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 522fb1e..8fcae17 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -1413,6 +1413,11 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
+       auto render = reinterpret_cast<RenderEncoderData *>(former);
+       auto resolve = reinterpret_cast<ResolveEncoderData *>(latter);
+       auto result = isResolveSignatureMatched(render, resolve);
++      // FineWine: the resolve moves up to the render pass. Nothing it waits for may lie in between, like a copy into its target.
++      for (auto id = render->id + 1; result.src && id < resolve->id; id++) {
++        if (resolve->fence_wait.test(id))
++          result.src = nullptr;
++      }
+       if (result.src) {
+         result.src->store_action = WMTStoreActionStoreAndMultisampleResolve;
+         result.src->resolve_attachment = result.dst;

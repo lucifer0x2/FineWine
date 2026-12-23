@@ -144,7 +144,6 @@ class CameraTrace {
   }
 
 public:
-  const bool possible = log || asked;
   // A refused package needs no camera.
   bool on() const { return log || (asked && !SceneView::unwanted.load(std::memory_order_relaxed)); }
 

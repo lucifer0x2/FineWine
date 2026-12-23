@@ -43,10 +43,3 @@
 +    output_rgb = idvNative(source, uint2(input.position.xy), output_rgb,
 +                          meta.native_level, present_backbuffer_is_srgb);
    if (present_gamma_enabled && !present_hdr_pq && !present_with_hdr_metadata) {
---- a/meson.build
-+++ b/meson.build
-@@ -118,3 +118,3 @@
-   output    : [ '@BASENAME@.air'],
--  arguments : [ '-sdk', 'macosx', 'metal', '-o', '@OUTPUT@', '-c', '@INPUT@', '@EXTRA_ARGS@'],
-+  arguments : [ '-sdk', 'macosx', 'metal', '-fmodules-cache-path=../cache', '-o', '@OUTPUT@', '-c', '@INPUT@', '@EXTRA_ARGS@'],
- )

@@ -34,7 +34,8 @@ for metal in /private/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAs
 done
 work="$(mktemp -d "$REPO/build/idv-render.XXXXXXXX")"
 echo "Build directory: $work"
-mkdir "$work"/{home,tmp,cache}
+mkdir "$work"/{home,tmp,cache,bin}
+install -m 700 "$render/../xcrun.sh" "$work/bin/xcrun"
 cp -cR "$base/dxmt-src" "$work/src"
 git -C "$work/src" apply "$render/presenter.patch"
 cp "$render"/Native.{metal,hpp} "$work/src/src/dxmt/"
@@ -63,7 +64,15 @@ if [[ "${2:-}" = --graphics ]]; then
   git -C "$work/src" apply "$render/camera.patch"
   cp "$render"/Pipeline{Tally,Trace}.hpp "$work/src/src/d3d11/"
   git -C "$work/src" apply "$render/pipelines.patch"
-  for patch in queue-time cached-dynamic index-key worker-growth worker-exit; do
+  # In this order. ../README.md, "Patches of the renderer", says what each one does and which test it has.
+  patches=(
+    cached-dynamic index-key worker-growth worker-exit
+    index-draws output-key release-order failed-pipelines
+    depth-readers pass-merge typeless-compression
+    resolve-order uav-order initializer-retry
+    pipeline-inputs pass-size
+  )
+  for patch in "${patches[@]}"; do
     git -C "$work/src" apply "$render/$patch.patch"
   done
   if "$timing"; then
@@ -73,7 +82,7 @@ if [[ "${2:-}" = --graphics ]]; then
 fi
 tools="$base/tools"
 cd "$work"
-/usr/bin/env -i PATH="$base/llvm-mingw/bin:$tools/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+/usr/bin/env -i PATH="$work/bin:$base/llvm-mingw/bin:$tools/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
   HOME="$work/home" TMPDIR="$work/tmp/" LC_ALL=C PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
   MACOSX_DEPLOYMENT_TARGET=26.0 DEVELOPER_DIR="$DEVELOPER_DIR" \
   IDV_METAL_BIN="$metal" CLANG_MODULE_CACHE_PATH="$work/cache" PKG_CONFIG_LIBDIR="$tools/lib/pkgconfig" \

@@ -71,6 +71,23 @@ class Pipelines(unittest.TestCase):
         self.assertIn("state 20.0, in the queue 1.5 for shaders, 2.5 for the pipeline", lines[0])
         self.assertEqual(self.numbers(lines[1], r"(\d+) tasks, in the queue ([\d.]+) ms, longest ([\d.]+)$"), (4, 54, 50))
 
+    def test_a_new_object_at_an_old_address_starts_from_zero(self):
+        """The device went away and another one put its shader and its pipeline where the first had them."""
+        first = ["s:1:0", "q:1:0", "Q:1:70", "S:1:stored:0:0:0:0", "p:9:0", "q:9:0", "Q:9:80", "P:9:1:81:1"]
+        second = ["s:1:500", "q:1:500", "Q:1:501", "p:9:500", "q:9:500", "Q:9:502", "w:502", "P:9:20:522:1", "W:9:522"]
+        lines = self.probe(*first, *second)
+        self.assertIn(": 0 new shaders", lines[0])  # The second shader is not done, whatever the first one was.
+        self.assertIn("in the queue 0.0 for shaders, 2.0 for the pipeline", lines[0])
+        lines = self.probe(*first, *second[:3], "S:1:new:0:1:0:0", *second[3:])
+        self.assertIn("in the queue 1.0 for shaders, 2.0 for the pipeline", lines[0])
+
+    def test_ten_seconds_with_only_tasks_are_reported(self):
+        """The tasks are taken in one window and finished in the next. The lines together have to give the sum."""
+        frames = [f"f:{t}" for t in range(0, 20001, 40)]
+        lines = self.probe(*frames[:240], "s:1:9000", "q:1:9000", "Q:1:9400", *frames[240:260], "S:1:new:0:1:0:0", *frames[260:])
+        tasks = [self.numbers(line, r"(\d+) tasks, in the queue ([\d.]+) ms") for line in lines]
+        self.assertEqual(tasks, [(1, 400), (0, 0), (1, 400)])
+
     def test_shaders_of_an_earlier_pipeline_are_not_counted_again(self):
         lines = self.probe("s:1:100", "S:1:new:0:5:0:0", "p:9:500", "w:500", "P:9:20:520:1", "W:9:520")
         self.assertIn("for render x1, needed 0.0 ms before: 0 new shaders, 0 from the database, read 0.0, translate 0.0", lines[0])

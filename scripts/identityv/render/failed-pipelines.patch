@@ -1,0 +1,131 @@
+d3d11: leave out draws whose pipeline could not be made (FineWine)
+
+If Metal refuses a pipeline, DXMT left the one before it in place and still drew,
+with the shaders of another draw and the resources of this one. At the start of a
+pass there was none at all, and in the test the draws after it were lost too. Such a
+draw or dispatch is now left out until the next pipeline is set. The error in the log
+stays. The program sees that this object is missing.
+
+Tests: tests/runtime/d3d11-pipeline-cases.c, missing. Not tested for compute, because
+no compute shader is known that Metal refuses.
+
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 234a2bd..0a54099 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -4805,7 +4805,7 @@ public:
+       pso->GetPipeline(&GraphicsPipeline); // may block
+       enc.tess_num_output_control_point_element = GraphicsPipeline.NumControlPointOutputElement;
+       enc.tess_threads_per_patch = GraphicsPipeline.ThreadsPerPatch;
+-      if (!GraphicsPipeline.PipelineState)
++      if (!enc.setPipelineReady(bool(GraphicsPipeline.PipelineState)))
+         return;
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+       cmd.type = WMTRenderCommandSetPSO;
+@@ -4853,7 +4853,7 @@ public:
+       render_encoder->use_geometry = 1;
+       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
+       pso->GetPipeline(&GraphicsPipeline); // may block
+-      if (!GraphicsPipeline.PipelineState)
++      if (!enc.setPipelineReady(bool(GraphicsPipeline.PipelineState)))
+         return;
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+       cmd.type = WMTRenderCommandSetPSO;
+@@ -4911,7 +4911,7 @@ public:
+     EmitST([pso = std::move(pipeline)](ArgumentEncodingContext& enc) {
+       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
+       pso->GetPipeline(&GraphicsPipeline); // may block
+-      if (!GraphicsPipeline.PipelineState)
++      if (!enc.setPipelineReady(bool(GraphicsPipeline.PipelineState)))
+         return;
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+       cmd.type = WMTRenderCommandSetPSO;
+@@ -5073,7 +5073,7 @@ public:
+                ArgumentEncodingContext &enc) {
+       MTL_COMPILED_COMPUTE_PIPELINE ComputePipeline;
+       pso->GetPipeline(&ComputePipeline); // may block
+-      if (!ComputePipeline.PipelineState)
++      if (!enc.setPipelineReady(bool(ComputePipeline.PipelineState)))
+         return;
+       auto &cmd = enc.encodeComputeCommand<wmtcmd_compute_setpso>();
+       cmd.type = WMTComputeCommandSetPSO;
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index 439c759..63e23a5 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -216,6 +216,7 @@ struct RenderEncoderData : EncoderData {
+   bool use_emulated_so = 0;
+   TileBarrierPSOKey tile_barrier_pso_key = {};
+   WMT::RenderPipelineState last_pso = {};
++  bool pipeline_failed = false; // FineWine: no pipeline for the draws that follow, so they are left out.
+ };
+ 
+ struct ComputeEncoderData : EncoderData {
+@@ -224,8 +225,21 @@ struct ComputeEncoderData : EncoderData {
+   WMT::Buffer allocated_argbuf;
+   uint64_t allocated_argbuf_offset;
+   void *allocated_argbuf_mapping;
++  bool pipeline_failed = false; // FineWine: as for RenderEncoderData.
+ };
+ 
++// FineWine: the commands that run a pipeline.
++template <typename cmd_struct, typename... cmd_structs>
++constexpr bool is_one_of = (std::is_same_v<cmd_struct, cmd_structs> || ...);
++template <typename cmd_struct>
++constexpr bool needs_pipeline = is_one_of<
++    cmd_struct, wmtcmd_compute_dispatch, wmtcmd_compute_dispatch_indirect, wmtcmd_render_draw,
++    wmtcmd_render_draw_indirect, wmtcmd_render_draw_indexed, wmtcmd_render_draw_indexed_indirect,
++    wmtcmd_render_dxmt_geometry_draw, wmtcmd_render_dxmt_geometry_draw_indexed,
++    wmtcmd_render_dxmt_geometry_draw_indirect, wmtcmd_render_dxmt_geometry_draw_indexed_indirect,
++    wmtcmd_render_dxmt_tessellation_mesh_draw, wmtcmd_render_dxmt_tessellation_mesh_draw_indexed,
++    wmtcmd_render_dxmt_tessellation_mesh_draw_indirect, wmtcmd_render_dxmt_tessellation_mesh_draw_indexed_indirect>;
++
+ struct BlitEncoderData : EncoderData {
+   wmtcmd_blit_nop cmd_head;
+   wmtcmd_base *cmd_tail;
+@@ -609,9 +623,11 @@ public:
+     assert(encoder_current->type == EncoderType::Render);
+     auto encoder = static_cast<RenderEncoderData *>(encoder_current);
+     auto storage = (cmd_struct *)allocate_cpu_heap(sizeof(cmd_struct), 16);
++    storage->next.set(nullptr);
++    if (needs_pipeline<cmd_struct> && unlikely(encoder->pipeline_failed))
++      return *storage; // FineWine: filled in by the caller, but not part of the encoder.
+     encoder->cmd_tail->next.set(storage);
+     encoder->cmd_tail = (wmtcmd_base *)storage;
+-    storage->next.set(nullptr);
+     return *storage;
+   }
+ 
+@@ -648,9 +664,11 @@ public:
+     assert(encoder_current->type == EncoderType::Compute);
+     auto encoder = static_cast<ComputeEncoderData *>(encoder_current);
+     auto storage = (cmd_struct *)allocate_cpu_heap(sizeof(cmd_struct), 16);
++    storage->next.set(nullptr);
++    if (needs_pipeline<cmd_struct> && unlikely(encoder->pipeline_failed))
++      return *storage;
+     encoder->cmd_tail->next.set(storage);
+     encoder->cmd_tail = (wmtcmd_base *)storage;
+-    storage->next.set(nullptr);
+     return *storage;
+   }
+ 
+@@ -725,6 +743,19 @@ public:
+     return static_cast<RenderEncoderData *>(encoder_current);
+   }
+ 
++  // FineWine: called for each new pipeline of the application. Without one, whatever was set before must not draw.
++  bool
++  setPipelineReady(bool ready) {
++    if (encoder_current->type == EncoderType::Compute) {
++      static_cast<ComputeEncoderData *>(encoder_current)->pipeline_failed = !ready;
++      return ready;
++    }
++    currentRenderEncoder()->pipeline_failed = !ready;
++    if (!ready)
++      currentRenderEncoder()->last_pso = {};
++    return ready;
++  }
++
+   void *
+   allocate_cpu_heap(size_t size, size_t alignment) {
+     assert(size < kEncodingContextCPUHeapSize);

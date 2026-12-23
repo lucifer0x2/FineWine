@@ -120,6 +120,44 @@ IDV camera check, moving, 270 frames, points move 13.4 px, at most 40.0. Median 
 - Not seen: buffers filled by the GPU or by a copy from another buffer, matrices in other resources than constant buffers, and deferred contexts.
 - `DXMT_IDV_CAMERA=every` logs the camera of every frame and every check, for tests with a known camera.
 
+### Patches of the renderer
+
+[build.sh](render/build.sh) applies them in this order. The effects and logs are described in the sections of this file. The others are corrections and savings that do not depend on a game, and each one explains itself in its head. The division patch of the shaders is `0022` in [patches/dxmt](../../patches/README.md) and comes with the base build. Their tests are in [tests/runtime](../../tests/runtime), draw offscreen and print `ok` or `FAILED`.
+
+| Patch | Purpose | Test |
+| --- | --- | --- |
+| `presenter` | Sharpening of the finished picture | `check-identityv-render.py` |
+| `depth`, `flow` | Finds the depth of the scene for the effects, and its log. Not with `--super` | |
+| `comparison` | SUPER, and the picture split for comparison. Not with `--depth` | |
+| `ssao` | SSAO and NNAO on the depth that was found. From here on only `--ssao`, `--graphics` and `--timing` | |
+| `live` | Anime4K, Detail and packages, switched while the game runs. From here on only `--graphics` and `--timing` | `check-identityv-package.py` |
+| `camera` | Finds the camera of the game for material packages, and its log | `check-identityv-camera.py` |
+| `pipelines` | Pipeline log | `check-identityv-pipelines.py` |
+| `cached-dynamic` | Dynamic buffers and textures without write-combined memory, which is slow for the ordered stores of FEX | `tests/perf`, `draws` |
+| `index-key` | An ordinary pipeline is not built again for another index format | |
+| `worker-growth` | More threads build pipelines when many wait | `d3d11-pipelines.c` |
+| `worker-exit` | The end of these threads cannot miss one | |
+| `index-draws` | An indexed draw does not use a geometry or tessellation pipeline made without indices | `d3d11-pipeline-cases.c` |
+| `output-key` | Two stream output layouts no longer share a pipeline | `d3d11-pipeline-cases.c` |
+| `release-order` | A device that goes away waits for the GPU and for the threads that build its pipelines, but never on a thread of a queue or while the process ends | `d3d11-pipeline-cases.c`, `d3d11-last-reference.c` |
+| `failed-pipelines` | A draw or dispatch whose pipeline Metal refused is left out, instead of running with the pipeline of another | `d3d11-pipeline-cases.c` |
+| `depth-readers` | A shader or copy that reads a depth buffer sees a clear before it, and none after it | `d3d11-depth-passes.c` |
+| `pass-merge` | Passes join across a depth clear and a read-only depth view, unless a shader samples the depth buffer | `d3d11-passes.c` |
+| `typeless-compression` | Typeless render targets keep Metal's lossless compression until a view needs another format | `d3d11-typeless-views.c` |
+| `resolve-order` | A resolve does not overtake a copy into its target | `d3d11-pass-order.c` |
+| `uav-order` | The next draw sees what a shader wrote through a UAV or by stream output, and no earlier one does | `d3d11-pass-order.c` |
+| `initializer-retry` | The content of new textures is not lost when many are made at once | `d3d11-texture-init.c` |
+| `pipeline-inputs` | Depth switched on without a pixel shader, and the sample count of draws without targets, make a new pipeline | `d3d11-pipeline-cases.c`, `d3d11-no-targets.c` |
+| `pass-size` | Draws without targets reach to the end of their viewport | `d3d11-no-targets.c` |
+| `timing` | Frame times in the log, only with `--timing` | `check-identityv-timing.py` |
+
+Known weaknesses that are older and still there:
+
+- If Metal has no memory left for an upload, the initializer keeps the empty block and the resource stays without its content.
+- An indirect draw with a geometry or tessellation shader whose pipeline Metal refused is left out, but its arguments are still converted.
+- A program that releases its last reference to a device in the `DllMain` of a library that `FreeLibrary` unloads can hang, because the threads of the device need the loader to end.
+- Draws that depend on each other through a UAV that stays bound are ordered within a tile only.
+
 ### Pipeline log
 
 `DXMT_IDV_PIPELINES=trace` in the runtime's `environment` says what it costs when something is drawn for the first time. Without it nothing changes. It logs times and the first digits of shader sums. [PipelineTally.hpp](render/PipelineTally.hpp) has the rules.

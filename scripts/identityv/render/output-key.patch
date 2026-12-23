@@ -1,0 +1,31 @@
+d3d11: the stream output layout is part of a pipeline's key (FineWine)
+
+The vertex shader of a stream output pipeline is built for one layout, but the key
+of the pipeline left the layout out. A second layout with the same vertex shader got
+the pipeline of the first and wrote its components with its stride. The index format
+could hide that, until index-key.patch took it out of ordinary pipelines. All other
+fields of the key are compared. Equal layouts share one object that lives as long as
+the device, so its address is enough.
+
+Tests: tests/runtime/d3d11-pipeline-cases.c, output.
+
+diff --git a/src/d3d11/d3d11_pipeline.hpp b/src/d3d11/d3d11_pipeline.hpp
+index 1a9c4f4..674b920 100644
+--- a/src/d3d11/d3d11_pipeline.hpp
++++ b/src/d3d11/d3d11_pipeline.hpp
+@@ -56,6 +56,7 @@ template <> struct hash<MTL_GRAPHICS_PIPELINE_DESC> {
+     state.add((size_t)v.DomainShader);
+     state.add((size_t)v.GeometryShader);
+     state.add((size_t)v.InputLayout);
++    state.add((size_t)v.SOLayout);
+     /* don't add blend */
+     // state.add((size_t)v.BlendState);
+     state.add((size_t)v.DepthStencilFormat);
+@@ -126,6 +127,7 @@ template <> struct equal_to<MTL_GRAPHICS_PIPELINE_DESC> {
+            (x.DomainShader == y.DomainShader) && 
+            (x.GeometryShader == y.GeometryShader) &&
+            (x.InputLayout == y.InputLayout) &&
++           (x.SOLayout == y.SOLayout) && // FineWine: the vertex shader writes the buffer by it. One object for each layout.
+            (x.DepthStencilFormat == y.DepthStencilFormat) &&
+            (x.TopologyClass == y.TopologyClass) &&
+            (x.RasterizationEnabled == y.RasterizationEnabled) &&

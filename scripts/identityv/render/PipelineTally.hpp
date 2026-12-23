@@ -52,8 +52,9 @@ class PipelineTally {
 public:
   static constexpr double period = 10000, longWait = 4, longFrame = 50, compiles = 5; // Metal answers from its cache in about 2 ms at most.
 
-  void needShader(const void *id, double now) { shaders[id].needed = now; }
-  void needPipeline(const void *id, const char *kind, double now) { pipelines[id] = {kind, now}; }
+  // Both are called once for each object. Another one can have had its address before, so nothing of that may stay.
+  void needShader(const void *id, double now) { shaders[id] = {.needed = now}; queue.erase(id); }
+  void needPipeline(const void *id, const char *kind, double now) { pipelines[id] = {kind, now}; queue.erase(id); }
   // A task goes into the queue once, and again when what it needs is ready.
   void queued(const void *id, double now) { queue[id].since = now; }
   void started(const void *id, double now) {
@@ -148,12 +149,12 @@ public:
     return late && part > 1 ? line("frame of %.0f ms, waits in it %.0f", time, part) : std::string();
   }
 
-  // Every ten seconds, and only if something was built or waited for.
+  // Every ten seconds, and only if something was built, waited for or taken from the queue.
   std::string summary(double now) {
     if (begin < 0) begin = now;
     if (now-begin < period) return {};
     const auto seconds = (now-begin)/1000;
-    const bool any = window.built || window.shaders || window.waits || window.late;
+    const bool any = window.built || window.shaders || window.waits || window.late || window.tasks;
     std::string out;
     if (any) out = line("in %.1f s ", seconds) + text(window);
     window = {};
