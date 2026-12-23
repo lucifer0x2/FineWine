@@ -49,8 +49,8 @@ directory. Details and authorship: [Licence and provenance](#licence-and-provena
 | `x64/stage2-dwproton` | 41 (`misc` 4, `em-backports` 17, `ace-core` 20) | same | same | Patcher, x64 |
 | `x64/moltenvk` | 7 + 1 SPIRV-Cross | MoltenVK v1.4.2 | `scripts/build-moltenvk.sh` | Patcher (x64 and ARM payloads) and FineWine |
 | `ARM` | 17 (`stage1-macos` 7, `stage2-dwproton/ace-core` 6, `misc` 4) + `winemac-shim/fwalpha.m` | Wine 11.21 | `scripts/build-wine-arm.sh apply` | Patcher, ARM; also the base of FineWine's runtime |
-| `runtime` | 160 | Wine 12.0-rc1, after `ARM` | `scripts/build-finewine-runtime.sh apply` | FineWine |
-| `fex` | 23 | FEX-2612 | `scripts/build-fex.sh` | FineWine |
+| `runtime` | 167 | Wine 12.0-rc1, after `ARM` | `scripts/build-finewine-runtime.sh apply` | FineWine |
+| `fex` | 31 | FEX-2612 | `scripts/build-fex.sh` | FineWine |
 | `dxmt` | 21 + meson cross file | DXMT (`DXMT_COMMIT`) | `scripts/build-dxmt.sh` | FineWine |
 | `dxvk` | 3 | DXVK 1.10.3 from CrossOver's source archive | `scripts/build-dxvk.sh` | FineWine |
 | `gldirect` | 1 | GLDirect (`GLDIRECT_COMMIT`) | `scripts/build-gldirect.sh` | FineWine |
@@ -527,6 +527,9 @@ Doc numbers below refer to [`docs/project-information/`](../docs/project-informa
 | `0164` | msi: set UPGRADINGPRODUCTCODE when removing an older product | FineWine |
 | `0165` | end the Visual C++ redistributable with 0 when a newer runtime is installed (`FINEWINE_VCREDIST_STRICT=1` keeps 1638) | FineWine |
 | `0166` | ole32: `RevokeDragDrop` refuses another process's window instead of releasing its pointer (Tauri/WebView2 launchers crashed) | FineWine |
+| `0167` | end timed waits on time, not up to 28 ms late (`deadline.c`) | FineWine |
+| `0168` | server: a critical timer for the next timeout | FineWine |
+| `0169` | server: below-normal threads get the timers of normal threads | FineWine |
 
 Not in the folder: `0089` (never used), `0104` and `0125` (dropped, upstream in Wine 12).
 
@@ -1334,6 +1337,15 @@ input-method ones:
   as Windows does, instead of releasing that process's `IDropTarget` pointer. Tauri/wry apps
   with WebView2 revoke every child window, Chromium's cross-process ones included; Hawakening
   Launcher crashed in `IDropTarget_Release`. Test: `tests/runtime/revoke-foreign-drop.c`.
+- `0167-ntdll-end-timed-waits-on-time.patch`: macOS ends a sleep of 7 ms 1.8 ms late, other waits 0.9 ms,
+  and twice that when nobody has used keyboard or mouse for some minutes (`machdep.user_idle_level`).
+  A wait is cut in two, so that the last part is too short to be delayed. Only the clock ends a wait.
+  Used by `NtDelayExecution`, `NtWaitForAlertByThreadId` and MSync. Tests: `tests/runtime/timed-waits.c`
+  and `tests/perf/run.sh RUNTIME waits`.
+- `0168-server-critical-timer-for-the-next-timeout.patch`: the same for waitable timers, which live in the
+  server: a kqueue timer with `NOTE_CRITICAL`, 50 us early. The main loop still decides by the clock.
+- `0169-server-below-normal-threads-get-normal-timers.patch`: `Sleep(7)` on a below-normal thread ended up
+  to 28 ms late. Lowest and idle threads stay as they were.
 
 Dropped in the move to Wine 12.0-rc1 because upstream has them (doc 54): `0104` (msi: x64 custom
 actions in an x64/ARM64EC custom action server on ARM64; upstream a1e2ee08) and `0125` (win32u:
@@ -1380,6 +1392,12 @@ in both precision modes.
 | `0023` | specialize repeated x64 scalar and vector reads on mixed host pages |
 | `0024` | find the last code block without walking the whole list, so large generated code translates in linear time |
 | `0025` | follow branches in generated code only until a block has 64 instructions (`FEX_GENERATEDMAXINST`) |
+| `0026` | log each replaced code buffer (`FEX_LOGCODEBUFFERS=1`) |
+| `0027` | a file read into memory without code takes no lock |
+| `0028` | start with the largest code buffer |
+| `0029` | hold a lock on the thread list when generated code drops translations |
+| `0030` | do not suspend a thread that holds a lock of the emulator |
+| `0031` | ARM64EC: leave threads of other processes alone in `ThreadTerm` |
 
 - `0001-arm64ec-read-the-teb-from-thread-specific-data-on-macos.patch` replaces FEX's ten reads
   of the TEB through x18 with the thread-specific data lookup the runtime uses.
@@ -1499,6 +1517,23 @@ in both precision modes.
 - `0025`: compiled regular expressions are long functions that most texts leave after a few
   instructions. The first run of one with 8002 instructions, left at once: 4.5 ms before, 0.07 ms
   after. All of it run: 7.5 and 9.1 ms. Same test.
+- `0026`: off by default. Two lines at once with the same numbers mean that two threads replaced the
+  same buffer. Test: `tests/perf/run.sh RUNTIME fill`.
+- `0027`: 3000 first calls while a thread translates and another reads a file: 355 to 392 ms before,
+  69 to 76 ms after (M3 Pro). Test: `tests/runtime/code-read.c`, also with `FEX_SMCCHECKS=none`.
+- `0028`: avoids three early losses of all translations. Costs 112 MB in a process that reads all its
+  own memory (`tests/runtime/scan-memory.c`), nothing in others.
+- `0029`: programs that change their own code could hang while threads started or ended. The list has a
+  lock of its own, because a suspended 32-bit thread can hold the one for thread creation. Test:
+  `tests/runtime/code-rewrite-churn.c`, case `churn`.
+- `0030`: Wine suspended 32-bit threads inside VirtualAlloc and VirtualProtect, and all threads while they
+  started, although they held FEX's locks. Every other thread then waited for good. They are now marked
+  as inside the emulator for that time and suspend themselves afterwards. Memory calls of another process
+  are handled in one piece, not with the lock kept between two work items, and the exit of a program no
+  longer waits for its threads with the lock held. Same test, cases `suspend`, `begin` and `terminate`,
+  and `tests/runtime/code-cross-process.c`.
+- `0031`: an x64 program that called `TerminateThread` on a thread of another process crashed. Test:
+  `tests/runtime/code-cross-process.c`.
 
 ## `dxmt/` — Direct3D 10 and 11 on Metal
 

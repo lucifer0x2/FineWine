@@ -1,0 +1,417 @@
+From: FineWine
+Subject: [PATCH] ntdll: End timed waits on time on macOS.
+
+macOS ends a timed wait late to save power, by an eighth of its length for
+an address wait and by a quarter for a sleep on a normal thread. For the
+7 ms of a frame limiter that is 0.9 and 1.8 ms, and twice as much when
+nobody has touched keyboard or mouse for some minutes.
+
+Turn a timeout into a deadline once, wait for the part that is over before
+the deadline even with that delay, look at the value and the clock, and wait
+for the rest. NtDelayExecution, NtWaitForAlertByThreadId and both waits of
+MSync use it. Only the clock ends a wait, so none ends early. A waiter stays
+registered between two parts and looks at the value before each, so no wake
+is lost. Relative timeouts follow the uptime, not the settable system time.
+
+Generated-by: LLM
+---
+diff --git a/dlls/ntdll/Makefile.in b/dlls/ntdll/Makefile.in
+--- a/dlls/ntdll/Makefile.in
++++ b/dlls/ntdll/Makefile.in
+@@ -48,6 +48,7 @@
+ 	threadpool.c \
+ 	time.c \
+ 	unix/alpc.c \
++	unix/deadline.c \
+ 	unix/debug.c \
+ 	unix/env.c \
+ 	unix/file.c \
+diff --git a/dlls/ntdll/unix/deadline.c b/dlls/ntdll/unix/deadline.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/ntdll/unix/deadline.c
+@@ -0,0 +1,158 @@
++/*
++ * Timed waits that end on time on macOS
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* To save power, macOS ends a timed wait later than asked, by a share of its length:
++ *
++ *   __ulock_wait()                         an eighth, at most 1 ms
++ *   nanosleep() in latency tier 0 or none  an eighth, at most 1 ms
++ *   nanosleep() in latency tier 1          a quarter, at most 5 ms
++ *   nanosleep() in latency tier 3          four times its length, at most 75 ms
++ *
++ * All of that doubles once nobody has touched keyboard or mouse for some minutes, also while
++ * somebody plays with a controller.
++ *
++ * So a wait is cut into parts, usually two. The first is short enough to end before the deadline
++ * even if macOS delays it as far as it may. The last is so short that its delay is nothing.
++ * Of a long wait only the end is cut off, which costs an idle process one or two wake-ups.
++ *
++ * Rules for a caller:
++ *  - Only deadline_next_wait() says that the time is up. A timeout reported by the kernel is
++ *    the end of one part. That way no wait ends early.
++ *  - Look at the awaited value before every call. It may have changed between two parts, when
++ *    nobody was parked to be woken. The kernel compares it once more when it parks the thread.
++ *
++ * Threads of the lowest priorities have tier 3. Their sleeps still end late. */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#ifdef __APPLE__
++
++#include "config.h"
++
++#include <stdarg.h>
++#include <sys/sysctl.h>
++#include <time.h>
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winternl.h"
++#include "wine/server.h"
++
++#include "unix_private.h"
++#include "deadline.h"
++
++#define NS_PER_TICK 100
++
++/* Time in ns for a thread to get going again after a part. Twice that is not worth cutting. */
++static const LONGLONG spare = 40000;
++
++/* No part is longer than an hour, so that its length in ns fits everywhere. */
++static const LONGLONG longest = 3600 * (LONGLONG)TICKSPERSEC;
++
++/* Unlike the system time nobody can set it, and it stands still while the Mac sleeps, as the
++ * timers of the kernel do. It runs at the rate of the performance counter. */
++static LONGLONG uptime(void)
++{
++    return clock_gettime_nsec_np( CLOCK_UPTIME_RAW ) / NS_PER_TICK;
++}
++
++/* How long nobody has used the Mac, from 0 to 128. macOS adds as many 128ths to its delays.
++ *
++ * It changes about once in some minutes, so ask only twice a second. The value and its age share
++ * one word: no thread can see one without the other, and it does not matter whose answer stays.
++ * An old value needs no more care than that, because it only sets the length of a part, and the
++ * clock alone ends a wait. If it is too low, one part may end after the deadline, as every wait
++ * did without this file. If it is too high, a wait has a part more. */
++static LONGLONG user_idle_level( LONGLONG now )
++{
++    static LONGLONG cache;  /* uptime << 8 | level */
++    LONGLONG cached = __atomic_load_n( &cache, __ATOMIC_RELAXED );
++    int level;
++    size_t size = sizeof(level);
++
++    if (cached && now - (cached >> 8) < TICKSPERSEC / 2) return cached & 0xff;
++
++    if (sysctlbyname( "machdep.user_idle_level", &level, &size, NULL, 0 )) level = 128;
++    level = max( 0, min( level, 128 ) );
++    __atomic_store_n( &cache, now << 8 | level, __ATOMIC_RELAXED );
++    return level;
++}
++
++/* Turn a timeout into a deadline. Returns NULL if the wait has no end. */
++const LARGE_INTEGER *deadline_start( const LARGE_INTEGER *timeout, LARGE_INTEGER *deadline )
++{
++    if (!timeout || timeout->QuadPart == TIMEOUT_INFINITE) return NULL;
++
++    deadline->QuadPart = timeout->QuadPart;
++    if (timeout->QuadPart < 0)
++    {
++        /* The clock was rounded down. One more tick keeps the wait from being too short. */
++        LONGLONG now = uptime() + 1;
++
++        if (timeout->QuadPart > now - TIMEOUT_INFINITE) deadline->QuadPart -= now;
++        else deadline->QuadPart = -TIMEOUT_INFINITE;
++    }
++    return deadline;
++}
++
++/* Return for how many ns to wait before looking at the clock and at the awaited value again.
++ * Returns 0 once the deadline has passed, and never before. */
++ULONGLONG deadline_next_wait( LONGLONG deadline, enum deadline_wait type )
++{
++    const LONGLONG share = type == DEADLINE_SLEEP ? 4 : 8, most = type == DEADLINE_SLEEP ? 5000000 : 1000000;
++    LONGLONG left, late, scale;
++
++    if (deadline < 0) left = -deadline - uptime();
++    else
++    {
++        LARGE_INTEGER now;
++
++        NtQuerySystemTime( &now );
++        left = deadline - now.QuadPart;
++    }
++    if (left <= 0) return 0;
++
++    left = min( left, longest ) * NS_PER_TICK;
++    if (left <= 2 * spare) return left;
++
++    /* the part and its delay, scale / 128 / share of its length, have to fit into what is left */
++    left -= spare;
++    scale = 128 + user_idle_level( uptime() );
++    late = min( left * scale / (share * 128 + scale), most * scale / 128 );
++    return left - late;
++}
++
++/* Sleep until a finite timeout is over. Signals don't end it. */
++void deadline_sleep( const LARGE_INTEGER *timeout )
++{
++    LARGE_INTEGER deadline;
++    ULONGLONG ns;
++
++    if (!deadline_start( timeout, &deadline )) return;
++    while ((ns = deadline_next_wait( deadline.QuadPart, DEADLINE_SLEEP )))
++    {
++        struct timespec ts = { .tv_sec = ns / 1000000000, .tv_nsec = ns % 1000000000 };
++
++        nanosleep( &ts, NULL );
++    }
++}
++
++#endif /* __APPLE__ */
+diff --git a/dlls/ntdll/unix/deadline.h b/dlls/ntdll/unix/deadline.h
+new file mode 100644
+--- /dev/null
++++ b/dlls/ntdll/unix/deadline.h
+@@ -0,0 +1,34 @@
++/*
++ * Timed waits that end on time on macOS
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#ifdef __APPLE__
++
++/* A deadline is a system time, or, if negative, minus the uptime at which a relative timeout
++ * ends. Both count 100 ns, as in the server's abstime_t. 0 has always passed. */
++
++enum deadline_wait
++{
++    DEADLINE_SLEEP,    /* nanosleep() */
++    DEADLINE_ADDRESS,  /* __ulock_wait() and what uses it */
++};
++
++extern const LARGE_INTEGER *deadline_start( const LARGE_INTEGER *timeout, LARGE_INTEGER *deadline );
++extern ULONGLONG deadline_next_wait( LONGLONG deadline, enum deadline_wait type );
++extern void deadline_sleep( const LARGE_INTEGER *timeout );
++
++#endif /* __APPLE__ */
+diff --git a/dlls/ntdll/unix/msync.c b/dlls/ntdll/unix/msync.c
+--- a/dlls/ntdll/unix/msync.c
++++ b/dlls/ntdll/unix/msync.c
+@@ -65,6 +65,7 @@
+ #include "wine/server.h"
+ 
+ #include "unix_private.h"
++#include "deadline.h"
+ #include "msync.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(sync);
+@@ -101,17 +102,6 @@
+     if (!(++samples & 0xfffff)) msync_report_stats();
+ }
+ 
+-static LONGLONG update_timeout( ULONGLONG end )
+-{
+-    LARGE_INTEGER now;
+-    LONGLONG timeleft;
+-
+-    NtQuerySystemTime( &now );
+-    timeleft = end - now.QuadPart;
+-    if (timeleft < 0) timeleft = 0;
+-    return timeleft;
+-}
+-
+ #define ULF_NO_ERRNO                0x01000000
+ extern int __ulock_wait( uint32_t operation, void *addr, uint64_t value, uint32_t timeout ); /* timeout is specified in microseconds */
+ #ifdef MAC_OS_VERSION_11_0
+@@ -342,15 +332,17 @@
+         val = __atomic_load_n( (int *)obj_shm, __ATOMIC_SEQ_CST );
+         if (slot->msync_type == MSYNC_MUTEX ? !val || val == ~0 || val == tid : val) break;
+ 
+-        if (end && !(ns_timeleft = update_timeout( *end ) * 100))
++        if (end && !(ns_timeleft = deadline_next_wait( *end, DEADLINE_ADDRESS )))
+         {
+             status = STATUS_TIMEOUT;
+             break;
+         }
+         MSYNC_COUNT( MSYNC_DIRECT_WAIT );
+         ret = ulock_wait( UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, obj_shm, val, ns_timeleft );
+-        if (ret == -EINTR || ret == -EFAULT) continue;
+-        status = ret == -ETIMEDOUT ? STATUS_TIMEOUT : STATUS_SUCCESS;
++        /* A timeout ends one part of the wait. Whether it is over is decided above, after
++         * another look at the object. We stay registered, so a setter always wakes us. */
++        if (ret == -EINTR || ret == -EFAULT || ret == -ETIMEDOUT) continue;
++        status = STATUS_SUCCESS;
+         break;
+     }
+     msync_change_waiters( &slot->waiters, MSYNC_DIRECT, 0 );
+@@ -379,15 +371,15 @@
+ 
+     while (__atomic_load_n( addr, __ATOMIC_ACQUIRE ))
+     {
+-        if (end && !(ns_timeleft = update_timeout( *end ) * 100))
++        if (end && !(ns_timeleft = deadline_next_wait( *end, DEADLINE_ADDRESS )))
+         {
+             status = STATUS_TIMEOUT;
+             break;
+         }
+         MSYNC_COUNT( MSYNC_MULTI_WAIT );
+         ret = ulock_wait( UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, addr, 1, ns_timeleft );
+-        if (ret == -EINTR || ret == -EFAULT) continue;
+-        if (ret == -ETIMEDOUT && __atomic_load_n( addr, __ATOMIC_ACQUIRE )) status = STATUS_TIMEOUT;
++        /* As above. A wake between two parts is not lost, the word stays cleared. */
++        if (ret == -EINTR || ret == -EFAULT || ret == -ETIMEDOUT) continue;
+         break;
+     }
+ done:
+@@ -816,17 +808,11 @@
+     return STATUS_PENDING;
+ }
+ 
++/* The callers of the two functions below have turned the timeout into a deadline. */
+ static inline ULONGLONG *msync_deadline( const LARGE_INTEGER *timeout, ULONGLONG *end )
+ {
+-    LARGE_INTEGER now;
+-
+-    if (!timeout || timeout->QuadPart == TIMEOUT_INFINITE) return NULL;
+-    if (timeout->QuadPart >= 0) *end = timeout->QuadPart;
+-    else
+-    {
+-        NtQuerySystemTime( &now );
+-        *end = (ULONGLONG)now.QuadPart - timeout->QuadPart;
+-    }
++    if (!timeout) return NULL;
++    *end = timeout->QuadPart;
+     return end;
+ }
+ 
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -72,6 +72,7 @@
+ #include "wine/server.h"
+ #include "wine/debug.h"
+ #include "unix_private.h"
++#include "deadline.h"
+ #include "msync.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(sync);
+@@ -496,7 +497,9 @@
+ static NTSTATUS linux_wait_objs( int device, const DWORD count, const int *objs,
+                                  BOOLEAN wait_any, int alert_fd, const LARGE_INTEGER *timeout )
+ {
+-    return msync_wait_objs( count, objs, wait_any, alert_fd, timeout );
++    LARGE_INTEGER deadline;
++
++    return msync_wait_objs( count, objs, wait_any, alert_fd, deadline_start( timeout, &deadline ) );
+ }
+ 
+ #else /* NTSYNC_IOC_EVENT_READ */
+@@ -2456,11 +2459,12 @@
+     if (!alertable && inproc_device_fd >= 0)
+     {
+         struct inproc_sync stack, *sync;
++        LARGE_INTEGER deadline;
+ 
+         ret = get_inproc_sync( handle, INPROC_SYNC_UNKNOWN, SYNCHRONIZE, &stack, &sync );
+         if (!ret)
+         {
+-            ret = msync_wait_one( sync->fd, handle, timeout );
++            ret = msync_wait_one( sync->fd, handle, deadline_start( timeout, &deadline ) );
+             release_inproc_sync( sync );
+         }
+     }
+@@ -2547,6 +2551,9 @@
+     {
+         return NtYieldExecution();
+     }
++#ifdef __APPLE__
++    else deadline_sleep( timeout );
++#else
+     else if (timeout->QuadPart < 0)
+     {
+         struct timespec ts, rem;
+@@ -2573,6 +2580,7 @@
+             if (nanosleep( &ts, NULL ) != -1 || errno != EINTR) break;
+         }
+     }
++#endif
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -3667,7 +3675,7 @@
+ }
+ 
+ 
+-#if defined(USE_FUTEX) || defined(HAVE_KQUEUE)
++#if !defined(__APPLE__) && (defined(USE_FUTEX) || defined(HAVE_KQUEUE))
+ static LONGLONG get_absolute_timeout( const LARGE_INTEGER *timeout )
+ {
+     LARGE_INTEGER now;
+@@ -3704,9 +3712,32 @@
+     MSYNC_COUNT( MSYNC_ALERT_WAIT );
+ #endif
+ 
+-#ifdef USE_FUTEX
++#ifdef __APPLE__
+     {
+         LONG *futex = &entry->futex;
++        LARGE_INTEGER deadline;
++
++        timeout = deadline_start( timeout, &deadline );
++
++        /* An alert stays in the futex until it is taken here, so none is lost between two parts
++         * of a wait. Why futex_wait() returned does not matter: the futex and the clock decide. */
++        while (!InterlockedExchange( futex, 0 ))
++        {
++            if (timeout)
++            {
++                ULONGLONG ns = deadline_next_wait( timeout->QuadPart, DEADLINE_ADDRESS );
++                struct timespec timespec = { .tv_sec = ns / 1000000000, .tv_nsec = ns % 1000000000 };
++
++                if (!ns) return STATUS_TIMEOUT;
++                futex_wait( futex, 0, &timespec );
++            }
++            else futex_wait( futex, 0, NULL );
++        }
++        return STATUS_ALERTED;
++    }
++#elif defined(USE_FUTEX)
++    {
++        LONG *futex = &entry->futex;
+         ULONGLONG end;
+         int ret;
+ 

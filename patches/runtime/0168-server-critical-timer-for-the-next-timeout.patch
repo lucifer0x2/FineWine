@@ -1,0 +1,156 @@
+From: FineWine
+Subject: [PATCH] server: Use a critical timer for the next timeout on macOS.
+
+The main loop waited for waitable timers and for the timeouts of server-side
+waits, such as alertable sleeps, with the timeout of kevent(). macOS ends
+that up to 1 or 2 ms late. Add a kqueue timer with NOTE_CRITICAL for the next
+deadline once it is two ticks of the user shared data away or less. It only
+wakes the loop, which still decides by the clock what has expired, so it can
+be set 50 us early for the time that the server needs to get going. The tick
+itself needs no precision and keeps the cheap timeout.
+
+Generated-by: LLM
+---
+diff --git a/server/fd.c b/server/fd.c
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -92,6 +92,9 @@
+ #ifdef HAVE_SYS_EXTATTR_H
+ #undef XATTR_ADDITIONAL_OPTIONS
+ #include <sys/extattr.h>
++#endif
++#ifdef __APPLE__
++#include <mach/mach_time.h>
+ #endif
+ 
+ #include "ntstatus.h"
+@@ -458,6 +461,9 @@
+ static struct fd **freelist;                /* list of free entries in the array */
+ 
+ static int get_next_timeout( struct timespec *ts );
++#ifdef __APPLE__
++static timeout_t get_next_deadline(void);
++#endif
+ 
+ static inline void fd_poll_event( struct fd *fd, int event )
+ {
+@@ -636,11 +642,69 @@
+     }
+ }
+ 
+-static inline void main_loop_epoll(void)
++/* macOS ends the timeout of kevent() up to 1 ms late to save power. That is fine for the tick of
++ * the user shared data. For the next timeout that somebody waits for there is a critical timer,
++ * which is exact. It is one more way to wake up: the main loop still looks at the clock to find
++ * out what has expired, and kevent() keeps its timeout. */
++
++#ifdef __APPLE__
++
++/* time for the server to get going again, longest if its core was idle */
++static const timeout_t deadline_timer_lead = 500;  /* 50 us */
++
++static timeout_t deadline_timer;   /* monotonic time the timer is set to, 0 if it is off, -1 if unusable */
++
++/* get the change that sets the timer to the next deadline; returns the number of changes */
++static int update_deadline_timer( struct kevent *change )
+ {
+-    int i, ret, timeout;
++    static mach_timebase_info_data_t timebase;
++    timeout_t next = get_next_deadline();
++
++    /* leave the timer alone until the last ticks before the deadline */
++    if (next > monotonic_time + 2 * user_shared_data_timeout) next = 0;
++    /* wake up a little early, and set the timer once more if that was too early */
++    else if (next > monotonic_time + 2 * deadline_timer_lead) next -= deadline_timer_lead;
++    if (next == deadline_timer || deadline_timer == -1) return 0;
++
++    if (next)
++    {
++        if (!timebase.denom) mach_timebase_info( &timebase );
++        /* the inverse of monotonic_counter(), rounded up */
++        EV_SET( change, 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
++                NOTE_CRITICAL | NOTE_ABSOLUTE | NOTE_MACHTIME | NOTE_MACH_CONTINUOUS_TIME,
++                (next * 100 * timebase.denom + timebase.numer - 1) / timebase.numer, NULL );
++    }
++    else EV_SET( change, 1, EVFILT_TIMER, EV_DELETE, 0, 0, NULL );
++
++    deadline_timer = next;
++    return 1;
++}
++
++/* check if an event belongs to the timer and not to a file descriptor */
++static int is_deadline_timer_event( const struct kevent *event )
++{
++    if (event->filter != EVFILT_TIMER) return 0;
++    if (event->flags & EV_ERROR)
++    {
++        fprintf( stderr, "wineserver: no critical timer: %s\n", strerror( event->data ));
++        deadline_timer = -1;
++    }
++    else deadline_timer = 0;  /* one shot */
++    return 1;
++}
++
++#else
++
++static inline int update_deadline_timer( struct kevent *change ) { return 0; }
++static inline int is_deadline_timer_event( const struct kevent *event ) { return 0; }
++
++#endif
++
++static inline void main_loop_epoll(void)
++{
++    int i, ret, timeout, changes;
+     struct timespec ts;
+-    struct kevent events[128];
++    struct kevent events[128], change;
+ 
+     if (kqueue_fd == -1) return;
+ 
+@@ -651,9 +715,17 @@
+         if (!active_users) break;  /* last user removed by a timeout */
+         if (kqueue_fd == -1) break;  /* an error occurred with kqueue */
+ 
+-        ret = kevent( kqueue_fd, NULL, 0, events, ARRAY_SIZE( events ), timeout == -1 ? NULL : &ts );
++        changes = update_deadline_timer( &change );
++        ret = kevent( kqueue_fd, &change, changes, events, ARRAY_SIZE( events ), timeout == -1 ? NULL : &ts );
+ 
+         set_current_time();
++
++        for (i = 0; i < ret; i++)
++        {
++            if (!is_deadline_timer_event( &events[i] )) continue;
++            events[i] = events[--ret];
++            break;
++        }
+ 
+         /* put the events into the pollfd array first, like poll does */
+         for (i = 0; i < ret; i++)
+@@ -916,6 +988,27 @@
+     return ret;
+ }
+ 
++#ifdef __APPLE__
++/* return the monotonic time at which the next timeout expires, 0 if there is none */
++static timeout_t get_next_deadline(void)
++{
++    timeout_t ret = 0;
++    struct list *ptr;
++
++    if ((ptr = list_head( &abs_timeout_list )))
++    {
++        timeout_t diff = LIST_ENTRY( ptr, struct timeout_user, entry )->when - current_time;
++        ret = monotonic_time + max( diff, 1 );
++    }
++    if ((ptr = list_head( &rel_timeout_list )))
++    {
++        timeout_t when = -LIST_ENTRY( ptr, struct timeout_user, entry )->when;
++        if (!ret || when < ret) ret = max( when, 1 );
++    }
++    return ret;
++}
++#endif
++
+ /* server main poll() loop */
+ void main_loop(void)
+ {
