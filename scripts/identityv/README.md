@@ -12,6 +12,7 @@ python3 -I -B tests/check-identityv-build.py
 python3 -I -B tests/check-identityv-render.py
 python3 -I -B tests/check-identityv-package.py
 python3 -I -B tests/check-identityv-timing.py
+python3 -I -B tests/check-identityv-camera.py
 /bin/bash scripts/build-finewine.sh identityv check
 ```
 
@@ -75,6 +76,27 @@ occlusion = package   # or nnao, to compare them
 ```
 
 The file is not in the runtime on purpose. The launcher verifies the signature of the application before it starts Wine, and a file that changes inside would break it. Keep a runtime with a package private.
+
+### Camera trace
+
+`DXMT_IDV_CAMERA=v1` in the runtime's `environment` finds the camera of the scene and checks it, for the log only. The picture stays the same. Without the variable nothing is read and nothing runs. It logs the camera and never the matrix or the place of an object. Matrices of objects are compared within one frame and then forgotten.
+
+[CameraFinder.hpp](render/CameraFinder.hpp) looks at the constant buffers that the vertex stage sees in the draws that write the scene's depth, as the CPU wrote them. It knows matrices by their numbers: rows or columns, one matrix or projection and view, their inverses, or the matrix of an object together with its world matrix. The one that most draws share is the camera. It remembers where that was, reads it again every frame and searches anew when it is gone.
+
+[CameraCheck.hpp](render/CameraCheck.hpp) then takes 96x54 points of the last depth on every second frame, moves them by the camera and compares their distance with the present depth. Three controls get the same treatment. The result comes back some frames later, no frame waits for it.
+
+```
+IDV camera choice 0: combined at b3+320 of 432 columns, in 192 of 192 draws, near 0.1 far 500, FOV 45.00, aspect 1.778
+IDV camera f=1234 eye 40.1 2.2 -70.3 forward 0.1 -0.2 -0.97 up ... FOV 45.000 near 0.1 far 500 jitter 0.00 0.00 px, 127 of 127 draws
+IDV camera check, moving, 270 frames, points move 13.4 px, at most 40.0. Median error and share within 1%: found 0.004% 98.8%, no motion 0.53% 74.5%, one frame late 0.056% 96.9%, a pixel off 0.079% 98.4%. Hidden ...
+```
+
+- The place reads as slot, offset in bytes, size of the buffer and layout. Several choices mean that several matrices look like the camera. The check picks one and says so.
+- Read only the lines with `moving`. A right camera has a far smaller error than all three controls. A camera that is only as good as `one frame late` is that of the frame before.
+- `Hidden` is the share of points behind something nearer, for the first three cases. They count in no error.
+- `not found` lists the buffers, and how many draws had a perspective matrix of their own. If all are different, there is no shared camera to read.
+- Not seen: buffers filled by the GPU or by a copy from another buffer, matrices in other resources than constant buffers, and deferred contexts.
+- `DXMT_IDV_CAMERA=every` logs the camera of every frame, for tests with a known camera.
 
 Omit the option for the original v1 presenter. The `--depth`, `--super`, `--flow`, `--ssao` and `--timing` builds are separate diagnostic or comparison profiles. Only `--graphics` produces the graphics-detail-v2 runtime for the main launcher. Test with the launcher's disposable graphics guest before deploying a new candidate.
 
