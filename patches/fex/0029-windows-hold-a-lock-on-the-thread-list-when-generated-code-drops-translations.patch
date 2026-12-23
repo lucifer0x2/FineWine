@@ -1,0 +1,112 @@
+Windows: hold a lock on the thread list when generated code drops translations (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+When generated code finds that the guest's code has changed, it calls
+InvalidateGuestCodeRange, which goes through the list of threads and drops the old
+code from each. The list is guarded by the thread creation lock. All other callers
+hold it, this one held only the code invalidation lock. A thread that started or
+exited at that moment changed the list under it, or freed the state it was using.
+
+On 16K hosts code in writable memory is always checked this way (0020), so any
+program that rewrites its own code while threads come and go could hang.
+
+The list gets a small lock of its own, held while a thread is added or removed and
+while an invalidation goes through it. A thread that has been removed is freed
+after that, when no invalidation can still use it.
+
+Taking the thread creation lock here made a new hang. A 32-bit thread was suspended
+at once in the middle of VirtualProtect or VirtualAlloc, and held that lock then
+(0030 ends this). A thread inside the emulator is suspended only when it reaches
+the next block. While it waited for the lock on its way there, GetThreadContext on
+it did not return, which is what a garbage collector calls next.
+
+Tests: tests/runtime/code-rewrite-churn.c, x64 and 32-bit, on an M3 Pro. Case
+churn: without this patch 1 of 3 x64 and 3 of 3 32-bit runs hung. Case suspend:
+with the thread creation lock instead 3 of 3 32-bit runs hung. Neither with this
+patch. The case begin needs 0030 too.
+
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 95683b5..c3099e5 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1431,7 +1431,10 @@ NTSTATUS ThreadInit() {
+ 
+   {
+     auto ThreadTID = GetCurrentThreadId();
+-    Threads.emplace(ThreadTID, Thread);
++    {
++      std::scoped_lock ListLock(InvalidationTracker->ThreadListMutex);
++      Threads.emplace(ThreadTID, Thread);
++    }
+     if (StatAllocHandler) {
+       Thread->ThreadStats = StatAllocHandler->AllocateSlot(ThreadTID);
+     }
+@@ -1478,7 +1481,10 @@ NTSTATUS ThreadTerm(HANDLE Thread, LONG ExitCode) {
+       return STATUS_SUCCESS;
+     }
+ 
+-    Threads.erase(it);
++    {
++      std::scoped_lock ListLock(InvalidationTracker->ThreadListMutex);
++      Threads.erase(it);
++    }
+     if (StatAllocHandler) {
+       StatAllocHandler->DeallocateSlot(CPUArea.ThreadState()->ThreadStats);
+     }
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index f955523..be037a0 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -454,6 +454,7 @@ void InvalidationTracker::InvalidateIntervalInternalLocked(uint64_t Address, uin
+     Size = ClippedEnd - ClippedStart;
+   }
+   CTX.InvalidateCodeBuffersCodeRange(Address, Size);
++  std::scoped_lock ListLock(ThreadListMutex);
+   for (auto Thread : Threads) {
+     CTX.InvalidateThreadCachedCodeRange(Thread.second, Address, Size);
+   }
+diff --git a/Source/Windows/Common/InvalidationTracker.h b/Source/Windows/Common/InvalidationTracker.h
+index 405efb9..497ee36 100644
+--- a/Source/Windows/Common/InvalidationTracker.h
++++ b/Source/Windows/Common/InvalidationTracker.h
+@@ -49,6 +49,11 @@ public:
+ 
+   FEXCore::HLE::ExecutableRangeInfo QueryExecutableRange(uint64_t Address);
+ 
++  // FineWine: held while the list of threads is changed and while an invalidation goes through it. Generated code
++  // invalidates without ThreadCreationMutex, and must not wait for it: a suspended thread can hold that one.
++  // Taken after ThreadCreationMutex and CodeInvalidationMutex.
++  std::mutex ThreadListMutex;
++
+ private:
+   void DetectMonoBackpatcherBlock(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPC);
+   void DisableSMCDetection();
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index 938061d..5baaf68 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -799,7 +799,10 @@ void BTCpuThreadInit() {
+   auto ThreadTID = GetCurrentThreadId();
+   Thread->FrontendPtr = new FrontendThreadData(
+     TLS, FEX::Windows::DupHandle(GetCurrentThread(), THREAD_QUERY_INFORMATION | THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT));
+-  Threads.emplace(ThreadTID, Thread);
++  {
++    std::scoped_lock ListLock(InvalidationTracker->ThreadListMutex);
++    Threads.emplace(ThreadTID, Thread);
++  }
+   if (StatAllocHandler) {
+     Thread->ThreadStats = StatAllocHandler->AllocateSlot(ThreadTID);
+   }
+@@ -842,7 +845,10 @@ void BTCpuThreadTerm(HANDLE Thread, LONG ExitCode) {
+       return;
+     }
+ 
+-    Threads.erase(it);
++    {
++      std::scoped_lock ListLock(InvalidationTracker->ThreadListMutex);
++      Threads.erase(it);
++    }
+     if (StatAllocHandler) {
+       StatAllocHandler->DeallocateSlot(TLS.ThreadState()->ThreadStats);
+     }

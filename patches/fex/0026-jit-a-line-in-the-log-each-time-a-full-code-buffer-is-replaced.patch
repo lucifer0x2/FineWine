@@ -1,0 +1,106 @@
+JIT: a line in the log each time a full code buffer is replaced, opt-in (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+When the shared code buffer is full it is replaced by an empty one and every
+translation is lost, which costs a frame of 80 to 350 ms in tests/perf. Nothing
+told how often that happens in a game, because FEX's statistics need a library
+that FineWine does not build.
+
+FEX_LOGCODEBUFFERS=1 writes one line for each replacement:
+
+  I 1C8 Code buffer replaced: time 1798013259.611, 131066 of 131072 KB used, 75692 blocks
+
+The time is in seconds since 1970, the rest is about the old buffer. Two lines at
+once with the same numbers mean that two threads found the same buffer full, and
+that the second one threw away the new buffer of the first. The switch works while
+FEX_SILENTLOG is on, and then lets only messages of level I through, because the
+usual log also has a line for every exception. Off by default. Then it is read
+once at the start and once for each replacement.
+
+Tests: tests/perf/run.sh fill, 1500 functions and 400 frames: one long frame and
+one line with the switch, no line without it.
+
+diff --git a/FEXCore/Source/Interface/Config/Config.json.in b/FEXCore/Source/Interface/Config/Config.json.in
+index 5e81a14..4d3b86b 100644
+--- a/FEXCore/Source/Interface/Config/Config.json.in
++++ b/FEXCore/Source/Interface/Config/Config.json.in
+@@ -574,6 +574,16 @@
+           "Disables logging"
+         ]
+       },
++      "LogCodeBuffers": {
++        "Type": "bool",
++        "Default": "false",
++        "AffectsCodeGen": "false",
++        "Desc": [
++          "FineWine: one line in the log each time a full code buffer is replaced and with it",
++          "every translation is lost: the time, the size and the number of blocks. Works while",
++          "SilentLog is on; then only messages of level I are written."
++        ]
++      },
+       "OutputLog": {
+         "Type": "str",
+         "Default": "server",
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index a8bcbc0..a9027b4 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -34,6 +34,7 @@ $end_info$
+ #include <FEXCore/Utils/TypeDefines.h>
+ #include <FEXCore/HLE/SyscallHandler.h>
+ 
++#include <chrono>
+ #include <cstdio>
+ #include <cstring>
+ #include <optional>
+@@ -683,6 +684,14 @@ void Arm64JITCore::ClearCache() {
+   auto PrevCodeBuffer = CurrentCodeBuffer;
+   auto lk = PrevCodeBuffer->LookupCache->AcquireWriteLock();
+ 
++  FEX_CONFIG_OPT(LogCodeBuffers, LOGCODEBUFFERS);
++  if (LogCodeBuffers()) {
++    const std::chrono::duration<double> Time = std::chrono::system_clock::now().time_since_epoch();
++    LogMan::Msg::IFmt("Code buffer replaced: time {:.3f}, {} of {} KB used, {} blocks", Time.count(),
++                      PrevCodeBuffer->AllocatedSpaceUsed() / 1024, PrevCodeBuffer->TotalAllocationSize() / 1024,
++                      PrevCodeBuffer->LookupCache->BlockList.size());
++  }
++
+   auto CodeBuffer = AcquireNewSharedCodeBuffer();
+   ThreadState->LookupCache->ChangeGuestToHostMapping(*PrevCodeBuffer, *CodeBuffer->LookupCache, lk);
+ }
+diff --git a/Source/Windows/Common/Logging.cpp b/Source/Windows/Common/Logging.cpp
+index 21fbdfd..ca2b43d 100644
+--- a/Source/Windows/Common/Logging.cpp
++++ b/Source/Windows/Common/Logging.cpp
+@@ -22,6 +22,12 @@ static void MsgHandler(LogMan::DebugLevels Level, const char* Message) {
+   }
+ }
+ 
++static void InfoHandler(LogMan::DebugLevels Level, const char* Message) {
++  if (Level == LogMan::INFO) {
++    MsgHandler(Level, Message);
++  }
++}
++
+ static void AssertHandler(const char* Message) {
+   const auto Output = fextl::fmt::format("A {}\n", Message);
+   if (WineDbgOut) {
+@@ -41,7 +47,8 @@ void UnimplementedLog(const char* Func) {
+ namespace FEX::Windows::Logging {
+ void Init() {
+   FEX_CONFIG_OPT(SilentLog, SILENTLOG);
+-  if (SilentLog()) {
++  FEX_CONFIG_OPT(LogCodeBuffers, LOGCODEBUFFERS);
++  if (SilentLog() && !LogCodeBuffers()) {
+     return;
+   }
+ 
+@@ -51,6 +58,6 @@ void Init() {
+     LogFile = fopen(Path.c_str(), "a");
+   }
+   LogMan::Throw::InstallHandler(AssertHandler);
+-  LogMan::Msg::InstallHandler(MsgHandler);
++  LogMan::Msg::InstallHandler(SilentLog() ? InfoHandler : MsgHandler);
+ }
+ } // namespace FEX::Windows::Logging

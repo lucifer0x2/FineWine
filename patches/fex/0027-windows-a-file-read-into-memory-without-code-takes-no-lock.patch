@@ -1,0 +1,109 @@
+Windows: a file read into memory without code takes no lock (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+After every successful file read FEX dropped the code translated from that memory.
+For that it took the thread creation lock and then the code invalidation lock for
+itself alone, although most reads go to memory that never held code. The
+second lock waits for the translations that are running and keeps all others
+waiting, so new functions run late while a program loads files.
+
+Ask first whether one of the pages is known as executable, the test a change of
+protection already makes. It needs only the lock of the page lists. ARM64EC and
+WOW64. Without DEP all readable memory is executable, so nothing is skipped there.
+
+Why no old code can stay:
+- Code is decoded only from pages in the list. QueryExecutableRange adds a page
+  before the decoder reads it, also one nobody announced (0021).
+- A page leaves the list only under both locks, which are held until its code is
+  dropped as well. It is no longer executable then, and making it so again waits.
+- The test is made after the read has finished. If a page becomes code before the
+  test, the test finds it and the code is dropped as before. If it becomes code
+  after the test, the decoder reads it later than the test and sees the new
+  bytes. With the test before the read, code translated during the read would stay.
+
+A read of no bytes changes nothing and is left out too. With a null address it
+dropped all translations: 2000 small functions took 19.8 ms after such a read and
+0.12 ms otherwise, now 0.12 ms.
+
+Tests: tests/runtime/code-read.c, x64 and 32-bit, also with FEX_SMCCHECKS=none and
+full. It fails with "none" if the test is made before the read. tests/perf/run.sh
+reads on an M3 Pro, 3000 first calls while a thread translates and another reads:
+355 to 392 ms before, 69 to 76 ms after, 67 to 70 ms without the reads.
+
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index c44e405..95683b5 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1355,7 +1355,10 @@ void BTCpu64NotifyReadFile(HANDLE Handle, void* Address, SIZE_T Size, BOOL After
+     return;
+   }
+ 
+-  if (After && Status == STATUS_SUCCESS) {
++  // FineWine: most reads go to memory that never held code, and those skip both locks. The second one waits for the
++  // translations that are running and keeps every other thread from starting one.
++  if (After && Status == STATUS_SUCCESS &&
++      InvalidationTracker->ReadCanChangeCode(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size))) {
+     std::scoped_lock Lock(ThreadCreationMutex);
+     InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
+   }
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index 10f5f2b..f955523 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -251,6 +251,26 @@ InvalidationTracker::AllocationRange InvalidationTracker::QueryAllocationRange(u
+   return {Base, End - Base};
+ }
+ 
++bool InvalidationTracker::ReadCanChangeCode(uint64_t Address, uint64_t Size) {
++  if (!Size) {
++    // InvalidateAlignedInterval would take the null address such a read may have for all of memory.
++    return false;
++  }
++
++  const uint64_t Start = Address & FEXCore::Utils::FEX_PAGE_MASK;
++  const uint64_t End = (Address + Size + FEXCore::Utils::FEX_PAGE_SIZE - 1) & FEXCore::Utils::FEX_PAGE_MASK;
++
++  // Code is decoded only from pages in XIntervals. QueryExecutableRange puts a page there before a decoder reads it,
++  // and what a decoder remembers of an answer is dropped whenever a page is taken out. If no page is there now, then
++  // - whoever took one out drops its code too, and holds CodeInvalidationMutex from before the one until after the other,
++  // - a page that becomes code from here on is put in after this lock is released, so the decoder sees what was read.
++  // The second needs the read to be over. A page put in while it still runs is found here.
++  // Without DEP all readable memory is executable: skip nothing.
++  // RWXIntervals is part of XIntervals. The protect path looks there for neighbours too, which a read does not change.
++  std::shared_lock Lock(IntervalsLock);
++  return DEPDisabled || XIntervals.Intersect({Start, End});
++}
++
+ void InvalidationTracker::InvalidateAlignedInterval(uint64_t Address, uint64_t Size, bool Free) {
+   if (!Address) {
+     // Match the Windows behaviour when passed a NULL base address.
+diff --git a/Source/Windows/Common/InvalidationTracker.h b/Source/Windows/Common/InvalidationTracker.h
+index 6bd9612..405efb9 100644
+--- a/Source/Windows/Common/InvalidationTracker.h
++++ b/Source/Windows/Common/InvalidationTracker.h
+@@ -32,6 +32,10 @@ public:
+     uint64_t Size;
+   };
+   AllocationRange QueryAllocationRange(uint64_t Address);
++  // FineWine: whether a file read that has just finished can have changed code. Only then is
++  // InvalidateAlignedInterval needed. Takes no lock other than IntervalsLock.
++  // NOTE: Must be called after the read, never before or during it.
++  bool ReadCanChangeCode(uint64_t Address, uint64_t Size);
+   void InvalidateAlignedInterval(uint64_t Address, uint64_t Size, bool Free);
+   void ReprotectRWXIntervals(uint64_t Address, uint64_t Size);
+   bool HandleRWXAccessViolation(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPC, uint64_t FaultAddress);
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index 71729ea..938061d 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -1099,7 +1099,8 @@ void BTCpuNotifyReadFile(HANDLE Handle, void* Address, SIZE_T Size, BOOL After,
+   }
+ 
+   // See arm64ec `BTCpu64NotifyReadFile` for why this like this.
+-  if (After && Status == STATUS_SUCCESS) {
++  if (After && Status == STATUS_SUCCESS &&
++      InvalidationTracker->ReadCanChangeCode(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size))) {
+     std::scoped_lock Lock(ThreadCreationMutex);
+     InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
+   }
