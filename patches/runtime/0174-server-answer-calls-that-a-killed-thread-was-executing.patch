@@ -1,0 +1,139 @@
+From: FineWine
+Subject: [PATCH] server: Answer calls that a killed thread was executing.
+
+VirtualProtectEx, VirtualAllocEx, VirtualQueryEx and others are executed by a
+thread of the target process, and the caller waits until it is done. When a
+thread is killed the server ends the calls in its queue, but not one that the
+thread had taken from the queue already. Its caller waited for ever, with the
+target long gone.
+
+Keep these calls in a list of the thread and end them with it, like those in
+the queue. A call from the queue has not run, so the caller tries again with
+another thread, or gets STATUS_PROCESS_IS_TERMINATING if there is none. But a
+thread blocks SIGQUIT while it executes a call and goes on until its next
+request to the server. So a call that it had begun may have been done, one for
+memory always is, and only the result is lost. A second try would allocate
+memory that nobody knows, or free what is not there any more. So these calls
+return STATUS_THREAD_IS_TERMINATING, except for queries and flushes, which may
+run again. The effect of a call that failed this way can be there.
+
+Test: tests/runtime/apc-target-ends.c.
+
+Generated-by: LLM
+---
+diff --git a/server/thread.c b/server/thread.c
+--- a/server/thread.c
++++ b/server/thread.c
+@@ -97,6 +97,7 @@
+ static struct object *thread_apc_get_sync( struct object *obj );
+ static void thread_apc_destroy( struct object *obj );
+ static void clear_apc_queue( struct list *queue );
++static void clear_running_apc( struct thread *thread );
+ 
+ static const struct object_ops thread_apc_ops =
+ {
+@@ -384,6 +385,7 @@
+     list_init( &thread->mutex_list );
+     list_init( &thread->d3dkmt_mutexes );
+     list_init( &thread->system_apc );
++    list_init( &thread->running_apc );
+     list_init( &thread->user_apc );
+     list_init( &thread->kernel_object );
+ 
+@@ -569,6 +571,7 @@
+         thread->context = NULL;
+     }
+     clear_apc_queue( &thread->system_apc );
++    clear_running_apc( thread );
+     clear_apc_queue( &thread->user_apc );
+     free( thread->req_data );
+     free( thread->reply_data );
+@@ -1507,6 +1510,20 @@
+     return apc;
+ }
+ 
++/* forget an APC that the thread was executing */
++static void end_running_apc( struct thread *thread, struct thread_apc *apc )
++{
++    struct thread_apc *running;
++
++    LIST_FOR_EACH_ENTRY( running, &thread->running_apc, struct thread_apc, entry )
++    {
++        if (running != apc) continue;
++        list_remove( &apc->entry );
++        release_object( apc );
++        return;
++    }
++}
++
+ /* clear an APC queue, cancelling all the APCs on it */
+ static void clear_apc_queue( struct list *queue )
+ {
+@@ -1519,7 +1536,31 @@
+         apc->executed = 1;
+         signal_sync( apc->sync );
+         release_object( apc );
++    }
++}
++
++/* end the APCs that a killed thread was executing */
++static void clear_running_apc( struct thread *thread )
++{
++    struct thread_apc *apc;
++
++    LIST_FOR_EACH_ENTRY( apc, &thread->running_apc, struct thread_apc, entry )
++    {
++        switch (apc->call.type)
++        {
++        case APC_ASYNC_IO:       /* has an owner instead of a caller, see thread_apc_destroy() */
++        case APC_VIRTUAL_QUERY:  /* no effect, so without a result the caller may try again */
++        case APC_VIRTUAL_FLUSH:
++            break;
++        default:
++            /* The client blocks SIGQUIT meanwhile and goes on until its next request, so the call may have been
++             * executed. It must not be executed twice. All results have their status in the same place. */
++            apc->result.type = apc->call.type;
++            apc->result.unmap_view.status = STATUS_THREAD_IS_TERMINATING;
++            break;
++        }
+     }
++    clear_apc_queue( &thread->running_apc );
+ }
+ 
+ /* add an fd to the inflight list */
+@@ -1999,6 +2040,7 @@
+             clear_error();  /* ignore errors from the above calls */
+         }
+         signal_sync( apc->sync );
++        end_running_apc( current, apc );
+         close_handle( current->process, req->prev_apc );
+         release_object( apc );
+     }
+@@ -2017,13 +2059,15 @@
+         if ((reply->apc_handle = alloc_handle( current->process, apc, SYNCHRONIZE, 0 )))
+         {
+             set_reply_data( &apc->call, sizeof(apc->call) );
++            /* if the thread gets killed before it is done, the caller has to know */
++            list_add_tail( &current->running_apc, &apc->entry );
+         }
+         else
+         {
+             apc->executed = 1;
+             signal_sync( apc->sync );
++            release_object( apc );
+         }
+-        release_object( apc );
+     }
+     else if (reply->signaled && get_reply_max_size() >= sizeof(union apc_call) + sizeof(struct context_data) &&
+              current->context && current->suspend_cookie == req->cookie)
+diff --git a/server/thread.h b/server/thread.h
+--- a/server/thread.h
++++ b/server/thread.h
+@@ -72,6 +72,7 @@
+     struct msg_queue      *queue;         /* message queue */
+     struct thread_wait    *wait;          /* current wait condition if sleeping */
+     struct list            system_apc;    /* queue of system async procedure calls */
++    struct list            running_apc;   /* system async procedure calls that the client is executing */
+     struct list            user_apc;      /* queue of user async procedure calls */
+     struct inflight_fd     inflight[MAX_INFLIGHT_FDS];  /* fds currently in flight */
+     struct inflight_port   inflight_ports[MAX_INFLIGHT_PORTS];  /* mach ports currently in flight */

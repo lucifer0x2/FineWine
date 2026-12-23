@@ -1,0 +1,78 @@
+From: FineWine
+Subject: [PATCH] ntdll: A killed thread skips the destructors of its thread data on macOS.
+
+wineserver ends a thread with SIGQUIT, wherever it is, and the thread left
+with pthread_exit. That runs the destructors of its thread data as if it had
+finished. A thread of DXMT that was in the middle of a Metal pass has the open
+encoder in its autorelease pool; the pool released it, and Metal aborted the
+process: "Command encoder released without endEncoding". macOS wrote a crash
+report whenever a program was ended while it drew, and a program that ended
+by itself (ExitProcess ends the other threads the same way) could lose the
+DLL_PROCESS_DETACH of its libraries.
+
+Do only the kernel's part of the exit for a killed thread. What its thread data
+held is lost: up to 0.5 KB in killed-threads.c, 6 KB with a filled autorelease
+pool, beside the 90 KB (ARM64) to 460 KB (32-bit) that a killed thread leaves
+behind anyway. Threads that end by themselves are unchanged. __bsdthread_terminate
+is what pthread_exit itself calls last. It is not in a public header, like the
+__pthread_kill that wineserver sends its signals with.
+
+Tests: tests/runtime/exit-while-drawing.c, tests/runtime/killed-threads.c.
+
+Generated-by: LLM
+---
+diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
+--- a/dlls/ntdll/unix/thread.c
++++ b/dlls/ntdll/unix/thread.c
+@@ -83,6 +83,10 @@
+ WINE_DECLARE_DEBUG_CHANNEL(threadname);
+ 
+ static LONG nb_threads = 1;
++
++#ifdef __APPLE__
++extern int __bsdthread_terminate( void *stack, size_t size, mach_port_t thread, mach_port_t joiner );
++#endif
+ 
+ static inline int get_unix_exit_code( NTSTATUS status )
+ {
+@@ -1138,7 +1142,7 @@
+ /***********************************************************************
+  *           pthread_exit_wrapper
+  */
+-static DECLSPEC_NORETURN void pthread_exit_wrapper( int status )
++static DECLSPEC_NORETURN void pthread_exit_wrapper( int status, BOOL killed )
+ {
+     struct thread_data *data = get_thread_data();
+     /* With msync, alert_fd is a server-owned shared-memory index, not a Unix fd. */
+@@ -1147,6 +1151,13 @@
+     close( data->wait_fd[1] );
+     close( data->reply_fd );
+     close( data->request_fd );
++#ifdef __APPLE__
++    /* A killed thread stopped anywhere, perhaps inside a system library. pthread_exit would run the
++     * destructors of its thread data, which expect a thread that has finished: the autorelease pool
++     * releases an open Metal encoder, and Metal aborts the process for that. So only the kernel's part
++     * of the exit is done. What the thread data held is lost, as its stack and TEB already are. */
++    if (killed) __bsdthread_terminate( NULL, 0, pthread_mach_thread_np( pthread_self() ), MACH_PORT_NULL );
++#endif
+     pthread_exit( UIntToPtr(status) );
+ }
+ 
+@@ -1543,7 +1554,7 @@
+ {
+     pthread_sigmask( SIG_BLOCK, &server_block_set, NULL );
+     if (InterlockedDecrement( &nb_threads ) <= 0) abort_process( status );
+-    pthread_exit_wrapper( status );
++    pthread_exit_wrapper( status, TRUE );
+ }
+ 
+ 
+@@ -1579,7 +1590,7 @@
+             virtual_free_thread_data( data );
+         }
+     }
+-    pthread_exit_wrapper( status );
++    pthread_exit_wrapper( status, FALSE );
+ }
+ 
+ 

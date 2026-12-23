@@ -530,6 +530,11 @@ Doc numbers below refer to [`docs/project-information/`](../docs/project-informa
 | `0167` | end timed waits on time, not up to 28 ms late (`deadline.c`) | FineWine |
 | `0168` | server: a critical timer for the next timeout | FineWine |
 | `0169` | server: below-normal threads get the timers of normal threads | FineWine |
+| `0170` | server: write the registry on a thread, from a copy (the server answered nobody for 50 ms every 30 s) | FineWine |
+| `0171` | server: keep Mach ports that arrive for a thread of another process (programs started at once hung the prefix) | FineWine |
+| `0172` | ntdll: a killed thread skips the destructors of its thread data (crash report when a program ended while it drew) | FineWine |
+| `0173` | server: save changes below keys that were created by their full path or loaded, and keys that only have volatile subkeys | FineWine |
+| `0174` | server: end calls that a killed thread was executing for another process (`VirtualProtectEx` never returned) | FineWine |
 
 Not in the folder: `0089` (never used), `0104` and `0125` (dropped, upstream in Wine 12).
 
@@ -1346,6 +1351,26 @@ input-method ones:
   server: a kqueue timer with `NOTE_CRITICAL`, 50 us early. The main loop still decides by the clock.
 - `0169-server-below-normal-threads-get-normal-timers.patch`: `Sleep(7)` on a below-normal thread ended up
   to 28 ms late. Lowest and idle threads stay as they were.
+- `0170-server-save-a-copy-of-the-registry-on-a-thread.patch`: the main thread copies the changed branches in
+  parts of 0.2 ms, 1 ms apart, and a thread writes the copy. A change of any key in between starts the copy
+  again, so a file always holds one moment. The old file stays if any write fails. Waits for a server timer
+  ended up to 46 ms late at every save, now as with no save at all. Test: `tests/runtime/registry-save.c`.
+- `0171-server-keep-mach-ports-that-arrive-for-another-process.patch`: all processes send their Mach ports to
+  one port of the server. It dropped those of a second new process while it looked for the first one's, and
+  later waited for them for ever: four programs started at once hung in 7 of 18 tries, 0 of 28 after.
+  Test: `tests/runtime/start-together.c`.
+- `0172-ntdll-a-killed-thread-skips-the-destructors-of-its-thread-data.patch`: a killed thread left with
+  `pthread_exit`, whose autorelease pool released an open Metal encoder, and Metal aborted the process. A
+  program that ended while it drew lost its last work in 18 to 56% of the tries, 0 of 1250 after. Such a
+  thread now leaves by the kernel call `__bsdthread_terminate`. Tests: `tests/runtime/exit-while-drawing.c`
+  and `tests/runtime/killed-threads.c`.
+- `0173-server-save-every-change-of-the-registry.patch`: a new key is marked as modified from the start, and a
+  change below it did not mark the keys above it. If nothing else changed, the branch was not saved. Test:
+  `tests/runtime/registry-paths.c`.
+- `0174-server-answer-calls-that-a-killed-thread-was-executing.patch`: the server ended the calls in the queue
+  of a killed thread, but not one that it had begun. A begun call may have been done, only its result is lost,
+  so the caller gets `STATUS_THREAD_IS_TERMINATING` (`ERROR_ACCESS_DENIED`) and does not repeat it; queries and flushes
+  are repeated. Test: `tests/runtime/apc-target-ends.c`.
 
 Dropped in the move to Wine 12.0-rc1 because upstream has them (doc 54): `0104` (msi: x64 custom
 actions in an x64/ARM64EC custom action server on ARM64; upstream a1e2ee08) and `0125` (win32u:
