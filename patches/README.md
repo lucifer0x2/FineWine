@@ -1378,6 +1378,8 @@ in both precision modes.
 | `0021` | check private executable mappings on an interval miss |
 | `0022` | avoid repeated faults checking writable x64 code on mixed host pages |
 | `0023` | specialize repeated x64 scalar and vector reads on mixed host pages |
+| `0024` | find the last code block without walking the whole list, so large generated code translates in linear time |
+| `0025` | follow branches in generated code only until a block has 64 instructions (`FEX_GENERATEDMAXINST`) |
 
 - `0001-arm64ec-read-the-teb-from-thread-specific-data-on-macos.patch` replaces FEX's ten reads
   of the TEB through x18 with the thread-specific data lookup the runtime uses.
@@ -1491,6 +1493,12 @@ in both precision modes.
   identifies an instruction, not a permission. Older components keep using signal emulation.
   `tests/runtime/code-remap.c` covers unaligned scalar and vector loads, live flags, loops,
   returning to ordinary memory, suspending a reader, changing permissions and reusing large allocations.
+- `0024`: each check of code in writable memory (`0020`) puts a block at the end of the list, and
+  finding that end took a walk through all of them. A function of 8002 instructions: 113.5 ms before,
+  7.8 ms after. Test: `tests/runtime/code-large.c`.
+- `0025`: compiled regular expressions are long functions that most texts leave after a few
+  instructions. The first run of one with 8002 instructions, left at once: 4.5 ms before, 0.07 ms
+  after. All of it run: 7.5 and 9.1 ms. Same test.
 
 ## `dxmt/` — Direct3D 10 and 11 on Metal
 

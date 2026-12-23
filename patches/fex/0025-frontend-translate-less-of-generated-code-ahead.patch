@@ -1,0 +1,69 @@
+Frontend: translate less of generated code ahead of time (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+A block follows the branches of a function for up to 5000 instructions, so that
+hot code becomes one translation. Code in writable executable memory is made by
+the program itself. A regular-expression compiler makes one long function for a
+pattern, and most texts leave it after a few instructions. All of it was
+translated, with a check for every instruction (0020), each time it ran.
+
+Stop following branches in such code once a block has 64 instructions
+(FEX_GENERATEDMAXINST; 5000 is the old behaviour). The parts that do run are
+translated when they are reached. Other code is not touched.
+
+Tests: tests/runtime/code-large.c, first run of 8002 instructions on an M3 Pro:
+4.5 ms before and 0.07 ms after when the function is left at once, 7.5 and
+9.1 ms when all of it runs. code-rewrite.c, code-rewrite-silent.c, code-remap.c
+and code-map-race.c, the second and third also in full SMC mode.
+
+diff --git a/FEXCore/Source/Interface/Config/Config.json.in b/FEXCore/Source/Interface/Config/Config.json.in
+index 610fb3a..5e81a14 100644
+--- a/FEXCore/Source/Interface/Config/Config.json.in
++++ b/FEXCore/Source/Interface/Config/Config.json.in
+@@ -18,6 +18,16 @@
+           "Maximum number of instruction to store in a block"
+         ]
+       },
++      "GeneratedMaxInst": {
++        "Type": "int32",
++        "Default": "64",
++        "AffectsCodeGen": "true",
++        "Desc": [
++          "FineWine: once this many instructions of code in writable memory are in a block,",
++          "no further branches are followed. Such code is made by the program itself, and most",
++          "of it often never runs. 0 follows none, 5000 treats it like other code."
++        ]
++      },
+       "EnableCodeCachingWIP": {
+         "Type": "bool",
+         "Default": "false",
+diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
+index cce4d51..47e3f03 100644
+--- a/FEXCore/Source/Interface/Context/Context.h
++++ b/FEXCore/Source/Interface/Context/Context.h
+@@ -360,6 +360,7 @@ public:
+     FEX_CONFIG_OPT(MemcpySetTSOEnabled, MEMCPYSETTSOENABLED);
+     FEX_CONFIG_OPT(SMCChecks, SMCCHECKS);
+     FEX_CONFIG_OPT(MaxInstPerBlock, MAXINST);
++    FEX_CONFIG_OPT(GeneratedMaxInst, GENERATEDMAXINST);
+     FEX_CONFIG_OPT(RootFSPath, ROOTFS);
+     FEX_CONFIG_OPT(GlobalJITNaming, GLOBALJITNAMING);
+     FEX_CONFIG_OPT(LibraryJITNaming, LIBRARYJITNAMING);
+diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
+index 893bdf2..604d271 100644
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp
+@@ -1225,6 +1225,12 @@ void Decoder::BranchTargetInMultiblockRange() {
+     return;
+   }
+ 
++  // FineWine: what a regular-expression compiler makes is one long function for a pattern, and most texts leave it after a
++  // few instructions. Translating all of it ahead costs far more than the translations of the parts that do run.
++  if (ExecutableRangeWritable && DecodedSize >= static_cast<uint64_t>(CTX->Config.GeneratedMaxInst())) {
++    return;
++  }
++
+   // If the RIP setting is conditional AND within our symbol range then it can be considered for multiblock
+   uint64_t TargetRIP = 0;
+   const auto GPRSize = GetGPROpSize();
