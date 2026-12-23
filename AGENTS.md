@@ -44,9 +44,9 @@ Active log: [docs/agents/LOG.md](docs/agents/LOG.md). Rejected approaches: [docs
 
 ## Current status — 2026-12-23
 
-- Active: [task 005](tasks/005-performance-rewrites-for-120-fps.md), rewrites for 120 FPS, on `perf/120-fps`, uncommitted. The small steps of packages A, B and C are written and measured in one candidate. Numbers and open points are in the log.
-- The candidate is `build/idv-render.wKEI5eeH/Runtime` (local). Open for the owner: counters from the real game, the draft against the 50 ms registry stall, commits.
-- A3 and B3 are not started, because the counters give no reason so far. Counters from the real game need the owner's agreement.
+- Active: [task 005](tasks/005-performance-rewrites-for-120-fps.md), rewrites for 120 FPS, on `perf/120-fps`, committed locally and not pushed. The small steps of packages A, B and C are written and measured in one candidate. Numbers and open points are in the log.
+- The candidate is `build/idv-render.wKEI5eeH/Runtime` (local). Overnight work and its state: section "Overnight" of the log.
+- A3 and B3 are not started, because the counters give no reason so far. Counters from the real game are being taken.
 - Reference benchmark: CrossBench3D, only inside its offline sandbox. Tell the owner before any benchmark or window.
 
 ## References

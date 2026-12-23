@@ -83,3 +83,5 @@ Dated entries at assignment, result, blocker and stop points. Newest last. Rules
 - Not covered, so not done: push, account or payment actions, log-in on the owner's behalf, matches against other players, changes to the installed app or its prefix.
 - Everything created is in `build/CLEANUP.md`. The owner approves the removal of older folders.
 - Plan and state: `build/overnight/PLAN.md`.
+- Reviews and research go in parallel to a second assistant (read-only) and to one subagent, and a finding counts once it is confirmed in the source.
+- Review of the five commits (code-review skill, and a second reader for the waits and the DXMT patches): no blocking defect, no early end and no lost wake in the waits. Found and in work: the pipeline key ignores the stream output layout (older, made likelier by `index-key`), an allocation in the exit loop of FEX 0030, trace sums, and six points where patches or scripts can be merged or dropped.
