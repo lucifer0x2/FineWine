@@ -87,6 +87,7 @@ mkdir -p "$REPO/build"
 work="$(mktemp -d "$REPO/build/idv.XXXXXXXX")"
 echo "Private build: $work"
 mkdir "$work/home" "$work/tmp" "$work/tools" "$work/tools/bin"
+IDV_METAL_BIN="$(/bin/bash "$HERE/metal.sh" "$IDV_METAL_BIN" "$work")"
 cd "$work"
 # Ignore user Git settings, caches, Homebrew updates, compiler and loader overrides.
 exec /usr/bin/env -i PATH="$PATH" HOME="$work/home" TMPDIR="$work/tmp/" \

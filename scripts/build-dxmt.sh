@@ -178,7 +178,7 @@ sign_nvngx(){
   command -v osslsigncode >/dev/null || die "osslsigncode is needed to sign nvngx.dll: brew install osslsigncode"
   command -v openssl >/dev/null || die "openssl is needed to sign nvngx.dll"
   lock_check_brew osslsigncode "$BREW_OSSLSIGNCODE_VERSION"
-  tmp="$(mktemp -d)"
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/finewine-nvngx.XXXXXX")"
   cat > "$tmp/cert.cnf" <<'CNF'
 [req]
 distinguished_name=dn

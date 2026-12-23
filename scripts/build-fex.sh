@@ -73,7 +73,8 @@ cmd_toolchain(){
   log "Preparing llvm-mingw $MINGW_VERSION"
   if [ ! -x "$MINGW/bin/arm64ec-w64-mingw32-clang" ]; then
     mkdir -p "$BUILD_DIR"
-    local tmp; tmp="$(mktemp -d)"
+    # Named, because a bare `mktemp -d` ignores TMPDIR on macOS, and a sandboxed build may write nowhere else.
+    local tmp; tmp="$(mktemp -d "${TMPDIR:-/tmp}/finewine-mingw.XXXXXX")"
     if [ "${IDV_PROFILE:-}" = minimal ]; then
       cp "$BUILD_DIR/archives/$MINGW_ARCHIVE" "$tmp/$MINGW_ARCHIVE"
     else
