@@ -1,0 +1,49 @@
+d3d11: leave out draws and dispatches whose shader could not be translated (FineWine)
+
+A program is told that its shader was created before DXMT translates it. If that
+failed, an ordinary pipeline was built all the same. Without the vertex or compute
+function an assertion of Metal ends the whole program. Without the pixel function
+the draw left no colour, but wrote depth and hid what was behind it. Stop before
+Metal is asked, like the geometry and tessellation pipelines do. failed-pipelines
+then leaves the draw out. The error in the log stays.
+
+Tests: tests/runtime/d3d11-untranslated.c.
+
+diff --git a/src/d3d11/d3d11_pipeline.cpp b/src/d3d11/d3d11_pipeline.cpp
+index 97c0d6f..3099f93 100644
+--- a/src/d3d11/d3d11_pipeline.cpp
++++ b/src/d3d11/d3d11_pipeline.cpp
+@@ -61,8 +61,20 @@ public:
+     if (!VertexShader->GetShader(&vs)) {
+       return VertexShader;
+     }
+-    if (PixelShader && !PixelShader->GetShader(&ps)) {
+-      return PixelShader;
++    // FineWine: a shader that could not be translated. Metal ends the program if the vertex function is missing, and without
++    // the pixel function the draw would still write depth.
++    if (!vs.Function) {
++      ERR("Failed to create PSO: Invalid vertex shader.");
++      return this;
++    }
++    if (PixelShader) {
++      if (!PixelShader->GetShader(&ps)) {
++        return PixelShader;
++      }
++      if (!ps.Function) {
++        ERR("Failed to create PSO: Invalid pixel shader.");
++        return this;
++      }
+     }
+ 
+     WMTRenderPipelineInfo info;
+@@ -168,6 +180,10 @@ public:
+     if (!ComputeShader->GetShader(&cs)) {
+       return ComputeShader;
+     }
++    if (!cs.Function) { // FineWine: as above
++      ERR("Failed to create compute PSO: Invalid compute shader.");
++      return this;
++    }
+ 
+     WMTComputePipelineInfo info;
+     WMT::InitializeComputePipelineInfo(info);

@@ -1,0 +1,46 @@
+--- a/tests/runtime/d3d11-stream-targets.c	2026-12-24 07:32:43
++++ b/tests/runtime/d3d11-stream-targets.c	2026-12-24 07:32:43
+@@ -9,6 +9,7 @@
+  *   cleared    ClearState on the immediate context, then a list that streams without any target. Nothing may be written.
+  *   unbound    a million numbers without a target. They went into other buffers and ended in a page fault of the GPU, which took
+  *              the draws after them along.
++ *   alone      no render target and no viewport. DXMT left these draws out.
+  *   uav        a compute shader wrote into a UAV that is no longer bound, because the shader before it had used it
+  *
+  * With MTL_SHADER_VALIDATION=1 in the environment Metal reports invalid stores in the log of DXMT. A vertex shader must not have
+@@ -68,9 +69,9 @@
+     ID3D11DeviceContext_SOSetTargets(context, 1, &to, &offset);
+ }
+ 
++/* All cases but one draw with a render target, which has nothing to do with stream output. */
+ static void shaders(ID3D11DeviceContext *context)
+ {
+-    /* DXMT leaves out draws without a target */
+     static ID3D11RenderTargetView *view;
+     if (!view)
+     {
+@@ -181,6 +182,15 @@
+     return look("unbound", "mine", mine, 2) + look("unbound", "other", other, 0);
+ }
+ 
++static int alone(void)
++{
++    shaders(immediate);
++    ID3D11DeviceContext_OMSetRenderTargets(immediate, 0, NULL, NULL);
++    target(immediate, mine); draw(immediate, 1);
++    target(immediate, other); draw(immediate, 2);
++    return look("alone", "mine", mine, 1) + look("alone", "other", other, 2);
++}
++
+ static int uav(void)
+ {
+     D3D11_BUFFER_DESC desc = { NUMBERS*4, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS };
+@@ -204,7 +214,7 @@
+ int main(int argc, char **argv)
+ {
+     static const struct { const char *name; int (*run)(void); } cases[] = { { "restored", restored }, { "released", released }, { "kept", kept },
+-        { "swapped", swapped }, { "cleared", cleared }, { "unbound", unbound }, { "uav", uav } };
++        { "swapped", swapped }, { "cleared", cleared }, { "unbound", unbound }, { "alone", alone }, { "uav", uav } };
+     int failed = 0;
+     setvbuf(stdout, NULL, _IONBF, 0);
+     create();

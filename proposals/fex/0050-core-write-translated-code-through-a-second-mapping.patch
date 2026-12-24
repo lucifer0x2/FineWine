@@ -1,0 +1,416 @@
+Core: write translated code through a second mapping of the code buffer (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+macOS lets a page be written or run, not both. FEX writes its code buffer all
+the time: each new translation is copied into it, each exit of a block is linked
+there when it is first used, a dropped translation is unlinked, and an access
+that turns out to be unaligned is changed in place. Each of these writes lands
+on a page that other threads run at that moment. Wine switches the page on the
+write fault, and back on the next execute fault, once for each thread at worst.
+
+With FEX_CODEALIAS=1 the buffer is mapped a second time, only to write (runtime
+patch 0178), and all four writers go there. The instruction cache is cleaned at
+the address that runs, as before. The distance between the two mappings belongs
+to a code buffer and is kept with its table of links, because a link is undone
+through that table, also for a buffer that was replaced. The last 64 KB of the
+buffer hold its guard page and are not used in this mode.
+
+Off by default, and off with the experimental code cache (EnableCodeCachingWIP),
+whose blocks are in mappings of their own but in the same table. Without the
+runtime patch, or when the mapping fails, the code is written in place. A writer
+that was missed would still work, by faults.
+
+The memory is counted twice by macOS in the size of the process ("Memory" in
+Activity Monitor), but exists once.
+
+Tests: tests/runtime/code-unaligned.c, tests/perf/first-run.c, and all code-*
+programs with FEX_CODEALIAS=1.
+
+diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
+index 78a7045..0c16f0e 100644
+--- a/FEXCore/Source/Interface/Context/Context.h
++++ b/FEXCore/Source/Interface/Context/Context.h
+@@ -63,7 +63,8 @@ struct CustomIRResult {
+     , Data(Data) {}
+ };
+ 
+-using BlockDelinkerFunc = void (*)(FEXCore::Context::ExitFunctionLinkData* Record);
++// WriteOffset: from the code of the record to where it is written, see CPU::CodeBuffer::Writable.
++using BlockDelinkerFunc = void (*)(FEXCore::Context::ExitFunctionLinkData* Record, intptr_t WriteOffset);
+ constexpr uint32_t TSC_SCALE_MAXIMUM = 1'000'000'000; ///< 1Ghz
+ 
+ constexpr static bool BLOCK_DEBUGGING = false;
+diff --git a/FEXCore/Source/Interface/Core/CPUBackend.cpp b/FEXCore/Source/Interface/Core/CPUBackend.cpp
+index fb5fa05..a8786ab 100644
+--- a/FEXCore/Source/Interface/Core/CPUBackend.cpp
++++ b/FEXCore/Source/Interface/Core/CPUBackend.cpp
+@@ -338,23 +338,35 @@ namespace CPU {
+     return nullptr;
+   }
+ 
+-  bool CPUBackend::IsAddressInCodeBuffer(uintptr_t Address) const {
+-    const auto CheckCodeBuffer = [](const CodeBuffer& Buffer, uintptr_t Address) {
+-      const auto BufferPtr = reinterpret_cast<uintptr_t>(Buffer.GetBufferBase());
+-      const uintptr_t LastPageAddr = BufferPtr + Buffer.UsableSize();
+-      return (Address >= BufferPtr && Address < LastPageAddr);
+-    };
++  static bool IsAddressInBuffer(const CodeBuffer& Buffer, uintptr_t Address) {
++    const auto BufferPtr = reinterpret_cast<uintptr_t>(Buffer.GetBufferBase());
++    const uintptr_t LastPageAddr = BufferPtr + Buffer.UsableSize();
++    return (Address >= BufferPtr && Address < LastPageAddr);
++  }
+ 
+-    if (CheckCodeBuffer(*CurrentCodeBuffer, Address)) {
++  bool CPUBackend::IsAddressInCodeBuffer(uintptr_t Address) const {
++    if (IsAddressInBuffer(*CurrentCodeBuffer, Address)) {
+       return true;
+     }
+     for (const auto& Buffer : SignalHandlerCodeBuffers) {
+-      if (CheckCodeBuffer(*Buffer, Address)) {
++      if (IsAddressInBuffer(*Buffer, Address)) {
+         return true;
+       }
+     }
+     return false;
+   }
+ 
++  intptr_t CPUBackend::GetCodeWriteOffset(uintptr_t Address) const {
++    if (IsAddressInBuffer(*CurrentCodeBuffer, Address)) {
++      return CurrentCodeBuffer->GetWriteOffset();
++    }
++    for (const auto& Buffer : SignalHandlerCodeBuffers) {
++      if (IsAddressInBuffer(*Buffer, Address)) {
++        return Buffer->GetWriteOffset();
++      }
++    }
++    return 0; // Not known here: written in place, which Wine still allows.
++  }
++
+ } // namespace CPU
+ } // namespace FEXCore
+diff --git a/FEXCore/Source/Interface/Core/CPUBackend.h b/FEXCore/Source/Interface/Core/CPUBackend.h
+index 1d19bc1..50e60d9 100644
+--- a/FEXCore/Source/Interface/Core/CPUBackend.h
++++ b/FEXCore/Source/Interface/Core/CPUBackend.h
+@@ -133,6 +133,9 @@ namespace CPU {
+ 
+     bool IsAddressInCodeBuffer(uintptr_t Address) const;
+ 
++    // FineWine: the distance from this code to where it can be written, see CodeBuffer::Writable.
++    intptr_t GetCodeWriteOffset(uintptr_t Address) const;
++
+     // Updates the CodeBuffer if needed and returns a reference to the old one.
+     // The returned reference should be kept alive carefully to avoid early deletion of resources.
+     [[nodiscard]]
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index 6bc19c0..94b7b9c 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -513,7 +513,8 @@ static constexpr uint64_t THUNK_RECORD_OFFSET = 0x10;
+ 
+ // Changes where a branch goes that other threads may be running. ARM allows that for B and BL, not for most other instructions.
+ // A thread that runs the new branch sees everything written before.
+-static void PatchBranch(uintptr_t Address, uint64_t Target, bool Call) {
++// WriteOffset: from the branch to where it is written, see CodeBuffer::Writable. The cache is cleaned at the address that runs.
++static void PatchBranch(uintptr_t Address, uint64_t Target, bool Call, intptr_t WriteOffset) {
+   uint32_t BranchInst = 0;
+   ARMEmitter::Emitter BranchEmit(reinterpret_cast<uint8_t*>(&BranchInst), 4);
+   const auto BranchOffset = Target / 4 - Address / 4;
+@@ -522,7 +523,7 @@ static void PatchBranch(uintptr_t Address, uint64_t Target, bool Call) {
+   } else {
+     BranchEmit.b(BranchOffset);
+   }
+-  auto Location = std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(Address));
++  auto Location = std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(Address + WriteOffset));
+   if (Location.load(std::memory_order::relaxed) != BranchInst) {
+     Location.store(BranchInst, std::memory_order::release);
+     ARMEmitter::Emitter::ClearICache(reinterpret_cast<void*>(Address), 4);
+@@ -540,11 +541,11 @@ static bool IsKnownCall(uintptr_t CallerAddress) {
+ }
+ 
+ // Makes the exit go to the linker again, whether its target was in reach or not.
+-static void BlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record) {
++static void BlockDelinker(FEXCore::Context::ExitFunctionLinkData* Record, intptr_t WriteOffset) {
+   uintptr_t JumpThunkStartAddress = reinterpret_cast<uintptr_t>(Record) - THUNK_RECORD_OFFSET;
+   uintptr_t CallerAddress = JumpThunkStartAddress + Record->CallerOffset;
+   // No need to reset HostCode here. Nothing leads to it now, and it is updated if the block is relinked.
+-  PatchBranch(CallerAddress, JumpThunkStartAddress + THUNK_LINKER_OFFSET, IsKnownCall(CallerAddress));
++  PatchBranch(CallerAddress, JumpThunkStartAddress + THUNK_LINKER_OFFSET, IsKnownCall(CallerAddress), WriteOffset);
+ }
+ 
+ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEXCore::Context::ExitFunctionLinkData* Record) {
+@@ -594,15 +595,18 @@ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEX
+     return Frame->Pointers.DispatcherLoopTop;
+   }
+ 
++  // The caller is in the buffer of this table, see above.
++  const auto WriteOffset = Thread->LookupCache->Shared->CodeWriteOffset;
+   uint64_t Target = HostCode;
+   if (!ARMEmitter::Emitter::IsInt26(HostCode / 4 - CallerAddress / 4)) {
+     // Out of reach for the callsite: through the thunk, which loads the address from the record.
+-    std::atomic_ref<uint64_t>(Record->HostCode).store(HostCode, std::memory_order::relaxed);
++    auto WritableRecord = reinterpret_cast<Context::ExitFunctionLinkData*>(reinterpret_cast<uintptr_t>(Record) + WriteOffset);
++    std::atomic_ref<uint64_t>(WritableRecord->HostCode).store(HostCode, std::memory_order::relaxed);
+     Target = JumpThunkStartAddress;
+   }
+ 
+   Thread->LookupCache->AddBlockLink(GuestRip, Record, BlockDelinker, lk);
+-  PatchBranch(CallerAddress, Target, IsKnownCall(CallerAddress));
++  PatchBranch(CallerAddress, Target, IsKnownCall(CallerAddress), WriteOffset);
+ 
+   return HostCode;
+ }
+@@ -1184,7 +1188,7 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+     CodeData.HostCodeOffset = CodeData.BlockBegin - CurrentCodeBuffer->GetBufferBase();
+ 
+     // Copy over CodeBuffer contents
+-    memcpy(AllocatedInfo.BufferAllocationOffset, TempCodeBuffer, CodeData.Size);
++    memcpy(CurrentCodeBuffer->Writable(AllocatedInfo.BufferAllocationOffset), TempCodeBuffer, CodeData.Size);
+   }
+ 
+   TempCodeBufferAllocator.DelayedDisownBuffer();
+@@ -1229,7 +1233,7 @@ CPUBackend::CompiledCode Arm64JITCore::LoadCachedCode(std::span<const uint8_t> H
+   auto AllocatedInfo = AllocateCodeBufferInSharedCache(HostBytes.size());
+ 
+   uint8_t* Dest = AllocatedInfo.BufferAllocationOffset;
+-  memcpy(Dest, HostBytes.data(), HostBytes.size());
++  memcpy(CurrentCodeBuffer->Writable(Dest), HostBytes.data(), HostBytes.size());
+   ClearICache(Dest, HostBytes.size());
+ 
+   CPUBackend::CompiledCode Result;
+diff --git a/FEXCore/Source/Interface/Core/LookupCache.h b/FEXCore/Source/Interface/Core/LookupCache.h
+index 394a91c..c49fc95 100644
+--- a/FEXCore/Source/Interface/Core/LookupCache.h
++++ b/FEXCore/Source/Interface/Core/LookupCache.h
+@@ -83,6 +83,10 @@ struct GuestToHostMap {
+   fextl::unique_ptr<std::pmr::polymorphic_allocator<std::byte>> BlockLinks_pma;
+   BlockLinksMapType* BlockLinks;
+ 
++  // Of the code buffer that this table belongs to. All links of the table are in its code. That is not so with the experimental
++  // code cache, which adds blocks of other mappings, so there is no second mapping then and this is 0.
++  intptr_t CodeWriteOffset {};
++
+   struct BlockEntry {
+     uint64_t HostCode;
+     fextl::vector<uint64_t> CodePages;
+@@ -119,7 +123,7 @@ struct GuestToHostMap {
+     auto lower = BlockLinks->lower_bound({Address, nullptr});
+     auto upper = BlockLinks->upper_bound({Address, reinterpret_cast<FEXCore::Context::ExitFunctionLinkData*>(UINTPTR_MAX)});
+     for (auto it = lower; it != upper; it = BlockLinks->erase(it)) {
+-      it->second(it->first.HostLink);
++      it->second(it->first.HostLink, CodeWriteOffset);
+     }
+ 
+     // Remove from BlockList
+diff --git a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
+index d6c5d0c..ef5bf70 100644
+--- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
++++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
+@@ -41,11 +41,28 @@ CodeBuffer::CodeBuffer(size_t Size, bool ShouldBeNamed)
+ 
+   LookupCache = fextl::make_unique<GuestToHostMap>();
+ 
++#ifdef _WIN32
++  if (const auto Hook = FEXCore::Allocator::VirtualCodeAlias) {
++    // Without the last piece, which has the guard page. It may be a part of a larger page of the host.
++    constexpr size_t Granularity = 64 * 1024;
++    const size_t Size = AllocatedSize - Granularity;
++    if (void* Alias = Hook(Ptr, Size, true)) {
++      AliasSize = Size;
++      WriteOffset = reinterpret_cast<intptr_t>(Alias) - reinterpret_cast<intptr_t>(Ptr);
++    }
++  }
++#endif
++  LookupCache->CodeWriteOffset = WriteOffset;
+   CodeBufferEnd = Ptr + UsableSize();
+   CodeBufferOffset = Ptr;
+ }
+ 
+ CodeBuffer::~CodeBuffer() {
++#ifdef _WIN32
++  if (AliasSize) {
++    FEXCore::Allocator::VirtualCodeAlias(Ptr, AliasSize, false);
++  }
++#endif
+   FEXCore::Allocator::VirtualFree(Ptr, AllocatedSize);
+ }
+ 
+diff --git a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
+index 949c3d3..67abb4b 100644
+--- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
++++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
+@@ -69,7 +69,8 @@ struct CodeBuffer {
+ 
+   // Returns the total number of bytes available for storing code
+   size_t UsableSize() const {
+-    return AllocatedSize - FEXCore::Utils::FEX_PAGE_SIZE;
++    // FineWine: what lies behind the second mapping is not used.
++    return AliasSize ? AliasSize : AllocatedSize - FEXCore::Utils::FEX_PAGE_SIZE;
+   }
+ 
+   // Returns the full size of the buffer, including the guard page.
+@@ -82,6 +83,17 @@ struct CodeBuffer {
+     return CodeBufferOffset - Ptr;
+   }
+ 
++  // FineWine: where to write what runs at Address in this buffer.
++  template<typename T>
++  T* Writable(T* Address) const {
++    return reinterpret_cast<T*>(reinterpret_cast<uintptr_t>(Address) + WriteOffset);
++  }
++
++  // The distance from code to the mapping it is written through, 0 if there is only one mapping.
++  intptr_t GetWriteOffset() const {
++    return WriteOffset;
++  }
++
+   // Trivially reset the allocator.
+   void Reset() {
+     CodeBufferOffset = Ptr;
+@@ -96,6 +108,8 @@ private:
+   uint8_t* Ptr;
+   uint8_t* CodeBufferEnd;
+   size_t AllocatedSize; // including guard page; see UsableSize()
++  size_t AliasSize {};  // how much of it is mapped a second time to write
++  intptr_t WriteOffset {};
+ 
+   // Code buffer allocation information.
+   std::atomic<uint8_t*> CodeBufferOffset {};
+diff --git a/FEXCore/Source/Utils/Allocator.cpp b/FEXCore/Source/Utils/Allocator.cpp
+index 477bd75..7a868af 100644
+--- a/FEXCore/Source/Utils/Allocator.cpp
++++ b/FEXCore/Source/Utils/Allocator.cpp
+@@ -410,6 +410,7 @@ void VirtualTHPNOP(const void* Ptr, size_t Size, THPControl Control) {}
+ VirtualNamePtr VirtualName {VirtualNameNOP};
+ VirtualTHPPtr VirtualTHPControl {VirtualTHPNOP};
+ VirtualOvercommitPtr VirtualOvercommit {};
++VirtualCodeAliasPtr VirtualCodeAlias {};
+ 
+ void SetupHooks(size_t PageSize, HookPtrs Ptrs) {
+   VirtualName = Ptrs.VirtualName;
+diff --git a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+index 01e5bb2..4127455 100644
+--- a/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
++++ b/FEXCore/Source/Utils/ArchHelpers/Arm64.cpp
+@@ -2103,7 +2103,13 @@ std::optional<int32_t> HandleUnalignedAccess(FEXCore::Core::InternalThreadState*
+   // Lock code mutex during any SIGBUS handling that potentially changes code.
+   // Due to code buffer sharing between threads, code must be carefully backpatched from last to first.
+   // Multiple threads can be attempting to handle the SIGBUS or even be executing the code being backpatched.
+-  FEXCore::Utils::SpinWaitLock::UniqueSpinMutex lk(&InlineTail->SpinLockFutex);
++  // FineWine: the code and its lock are written where that is allowed, and the cache is cleaned at the address that runs.
++  const auto WriteOffset = Thread->CPUBackend->GetCodeWriteOffset(ProgramCounter);
++  const auto Writable = [WriteOffset](uint32_t* Address) {
++    return reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(Address) + WriteOffset);
++  };
++  uint32_t* const WritePC = Writable(PC);
++  FEXCore::Utils::SpinWaitLock::UniqueSpinMutex lk(Writable(&InlineTail->SpinLockFutex));
+ 
+   if ((Instr & LDAXR_MASK) == LDAR_INST ||  // LDAR*
+       (Instr & LDAXR_MASK) == LDAPR_INST) { // LDAPR*
+@@ -2113,9 +2119,9 @@ std::optional<int32_t> HandleUnalignedAccess(FEXCore::Core::InternalThreadState*
+     LDR |= DataReg;
+     if (HandleType != UnalignedHandlerType::NonAtomic) {
+       // Ordering matters with cross-thread visibility!
+-      std::atomic_ref<uint32_t>(PC[1]).store(DMB_LD, std::memory_order_release); // Back-patch the half-barrier.
++      std::atomic_ref<uint32_t>(WritePC[1]).store(DMB_LD, std::memory_order_release); // Back-patch the half-barrier.
+     }
+-    std::atomic_ref<uint32_t>(PC[0]).store(LDR, std::memory_order_release);
++    std::atomic_ref<uint32_t>(WritePC[0]).store(LDR, std::memory_order_release);
+     ClearICache(&PC[0], 8);
+     // With the instruction modified, now execute again.
+     return 0;
+@@ -2125,9 +2131,9 @@ std::optional<int32_t> HandleUnalignedAccess(FEXCore::Core::InternalThreadState*
+     STR |= AddrReg << 5;
+     STR |= DataReg;
+     if (HandleType != UnalignedHandlerType::NonAtomic) {
+-      std::atomic_ref<uint32_t>(PC[-1]).store(DMB, std::memory_order_release); // Back-patch the half-barrier.
++      std::atomic_ref<uint32_t>(WritePC[-1]).store(DMB, std::memory_order_release); // Back-patch the half-barrier.
+     }
+-    std::atomic_ref<uint32_t>(PC[0]).store(STR, std::memory_order_release);
++    std::atomic_ref<uint32_t>(WritePC[0]).store(STR, std::memory_order_release);
+     ClearICache(&PC[-1], 8);
+     // Back up one instruction and have another go
+     return -4;
+@@ -2140,9 +2146,9 @@ std::optional<int32_t> HandleUnalignedAccess(FEXCore::Core::InternalThreadState*
+     LDUR |= Instr & (0b1'1111'1111 << 12);
+     if (HandleType != UnalignedHandlerType::NonAtomic) {
+       // Ordering matters with cross-thread visibility!
+-      std::atomic_ref<uint32_t>(PC[1]).store(DMB_LD, std::memory_order_release); // Back-patch the half-barrier.
++      std::atomic_ref<uint32_t>(WritePC[1]).store(DMB_LD, std::memory_order_release); // Back-patch the half-barrier.
+     }
+-    std::atomic_ref<uint32_t>(PC[0]).store(LDUR, std::memory_order_release);
++    std::atomic_ref<uint32_t>(WritePC[0]).store(LDUR, std::memory_order_release);
+     ClearICache(&PC[0], 8);
+     // With the instruction modified, now execute again.
+     return 0;
+@@ -2153,9 +2159,9 @@ std::optional<int32_t> HandleUnalignedAccess(FEXCore::Core::InternalThreadState*
+     STUR |= DataReg;
+     STUR |= Instr & (0b1'1111'1111 << 12);
+     if (HandleType != UnalignedHandlerType::NonAtomic) {
+-      std::atomic_ref<uint32_t>(PC[-1]).store(DMB, std::memory_order_release); // Back-patch the half-barrier.
++      std::atomic_ref<uint32_t>(WritePC[-1]).store(DMB, std::memory_order_release); // Back-patch the half-barrier.
+     }
+-    std::atomic_ref<uint32_t>(PC[0]).store(STUR, std::memory_order_release);
++    std::atomic_ref<uint32_t>(WritePC[0]).store(STUR, std::memory_order_release);
+ 
+     ClearICache(&PC[-1], 8);
+     // Back up one instruction and have another go
+diff --git a/FEXCore/include/FEXCore/Utils/AllocatorHooks.h b/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
+index bada2a5..0392112 100644
+--- a/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
++++ b/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
+@@ -118,6 +118,13 @@ FEX_DEFAULT_VISIBILITY extern VirtualTHPPtr VirtualTHPControl;
+ using VirtualOvercommitPtr = void (*)(void* Ptr, size_t Size, bool Mark);
+ FEX_DEFAULT_VISIBILITY extern VirtualOvercommitPtr VirtualOvercommit;
+ 
++// FineWine: macOS lets a page be written or run, not both, and Wine switches it on a fault. The frontend can set
++// VirtualCodeAlias to map executable memory a second time, only to write. From then on the emulator writes there, and the
++// memory itself stays executable. Returns where the second mapping is, or nullptr. Give it back (Map false) before the memory
++// is freed.
++using VirtualCodeAliasPtr = void* (*)(void* Ptr, size_t Size, bool Map);
++FEX_DEFAULT_VISIBILITY extern VirtualCodeAliasPtr VirtualCodeAlias;
++
+ // GuardSize bytes at the end are never committed, so touching them always faults.
+ inline void* VirtualAllocLazy(size_t Size, size_t GuardSize = 0) {
+   const auto Hook = VirtualOvercommit;
+diff --git a/Source/Windows/Common/Allocator.cpp b/Source/Windows/Common/Allocator.cpp
+index d535bde..eaf3967 100644
+--- a/Source/Windows/Common/Allocator.cpp
++++ b/Source/Windows/Common/Allocator.cpp
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: MIT
++#include <FEXCore/Config/Config.h>
+ #include <FEXCore/Utils/AllocatorHooks.h>
+ #include <FEXCore/Utils/TypeDefines.h>
+ #include "Windows/Common/FEXUnixLib.h"
+@@ -25,5 +26,17 @@ void SetupHooks(HMODULE ntdll) {
+   SYSTEM_INFO system_info {};
+   GetSystemInfo(&system_info);
+   FEXCore::Allocator::SetupHooks(system_info.dwPageSize, Ptrs);
++
++  // FineWine: FEX_CODEALIAS=1 writes translated code through a second mapping of the code buffer. Needs runtime patch 0178;
++  // without it the call fails and the code is written in place, as before. Not with the experimental code cache: its blocks
++  // are in mappings of their own but share the buffer's table of links, which has one distance for all.
++  const char* AliasEnv = getenv("FEX_CODEALIAS");
++  if (AliasEnv && AliasEnv[0] == '1' && !AliasEnv[1] && !FEXCore::Config::Get_ENABLECODECACHINGWIP()) {
++    FEXCore::Allocator::VirtualCodeAlias = [](void* Ptr, size_t Size, bool Map) -> void* {
++      void* Alias = nullptr;
++      const auto Status = NtQueryVirtualMemory(NtCurrentProcess(), Ptr, MemoryFineWineCodeAlias, Map ? &Alias : nullptr, Size, nullptr);
++      return Status ? nullptr : Alias;
++    };
++  }
+ }
+ } // namespace FEX::Windows::Allocator
+diff --git a/Source/Windows/include/winternl.h b/Source/Windows/include/winternl.h
+index c6cbf17..168e0c2 100644
+--- a/Source/Windows/include/winternl.h
++++ b/Source/Windows/include/winternl.h
+@@ -485,6 +485,7 @@ typedef enum _MEMORY_INFORMATION_CLASS {
+   MemoryFexStatsShm = 2000,
+   MemoryFineWineCodeCRC = 0x4657,
+   MemoryFineWineMixedRead = 0x4659,
++  MemoryFineWineCodeAlias = 0x465a,
+ } MEMORY_INFORMATION_CLASS;
+ 
+ #define SystemEmulationBasicInformation (SYSTEM_INFORMATION_CLASS)62

@@ -1,0 +1,156 @@
+From: FineWine
+Subject: [PATCH] ntdll: The last thread does not wait for a list that an ended thread has locked.
+
+WaitOnAddress and WakeByAddress, and with them critical sections, SRW locks and
+condition variables, protect each list of waiters with a small spin lock.
+ExitProcess ends the other threads wherever they are, also one that holds this
+lock. The last thread still runs the exit code of the program and its libraries.
+At its next wake-up it spun on the lock for good: the process stayed, with one
+processor busy, until somebody ended it.
+
+In a 32-bit program the emulator may have to translate what follows the lock
+while the thread holds it, so this is not as rare as the few instructions
+suggest. 1 to 6 of the 480 short 32-bit processes of exit-while-starting.c
+stayed: a thread had died in the wait for the lock of the FLS data, and the last
+thread left that lock.
+
+RtlExitUserProcess now notes that NtTerminateProcess has ended the other
+threads. LdrShutdownProcess does not, because a program can call it while its
+threads go on. After that a list is used as always if its lock can be had. If it
+stays locked for 100000 tries, its owner is gone: a wake-up does nothing, and a
+wait compares the value once more and then lasts until its time is over.
+
+A thread that has been ended can run on for a moment, until its signal arrives.
+It gives the lock back in that time or never. If it changes a value and is ended
+before its wake-up, a wait without a time limit that has begun already still
+sleeps for good, as before this patch.
+
+While the process runs only a thread that finds the list locked reads the note.
+A call in that loop made an SRW lock that four x64 threads want 30% slower; the
+variable costs nothing measurable.
+
+Not covered: a thread ended alone (TerminateThread), and the lists of the 64-bit
+ntdll in a 32-bit process, which has its own copy and is not told.
+
+Test: tests/runtime/exit-while-waking.c, tests/runtime/exit-while-starting.c.
+
+Generated-by: LLM
+---
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -90,6 +90,7 @@
+ static BOOL is_prefix_bootstrap;  /* are we bootstrapping the prefix? */
+ static BOOL imports_fixup_done = FALSE;  /* set once the imports have been fixed up, before attaching them */
+ static BOOL process_detaching = FALSE;  /* set on process detach to avoid deadlocks with thread detach */
++LONG process_peers_ended;    /* set once the other threads have been ended at process exit */
+ static int free_lib_count;   /* recursion depth of LdrUnloadDll calls */
+ static LONG path_safe_mode;  /* path mode set by RtlSetSearchPathMode */
+ static LONG dll_safe_mode = 1;  /* dll search mode */
+@@ -4148,7 +4149,8 @@
+     status = vcredist_exit_status( status );
+     RtlEnterCriticalSection( &loader_section );
+     RtlAcquirePebLock();
+-    NtTerminateProcess( 0, status );
++    /* not in LdrShutdownProcess, which a program can call while its other threads go on */
++    if (!NtTerminateProcess( 0, status )) WriteRelease( &process_peers_ended, 1 );
+     LdrShutdownProcess();
+     for (;;) NtTerminateProcess( GetCurrentProcess(), status );
+ }
+diff --git a/dlls/ntdll/ntdll_misc.h b/dlls/ntdll/ntdll_misc.h
+--- a/dlls/ntdll/ntdll_misc.h
++++ b/dlls/ntdll/ntdll_misc.h
+@@ -87,6 +87,7 @@
+ 
+ /* init routines */
+ extern void loader_init( CONTEXT *context, void **entry );
++extern LONG process_peers_ended;  /* ExitProcess has ended all threads but the calling one */
+ extern void version_init(void);
+ extern void actctx_init(void);
+ extern void locale_init(void);
+diff --git a/dlls/ntdll/sync.c b/dlls/ntdll/sync.c
+--- a/dlls/ntdll/sync.c
++++ b/dlls/ntdll/sync.c
+@@ -917,8 +917,10 @@
+     return &futex_queues[val % ARRAY_SIZE(futex_queues)];
+ }
+ 
++/* Returns FALSE without the lock if there is nobody to wake, or if the owner was ended with the lock. */
+ static BOOL lock_futex_queue( struct futex_queue *queue, BOOL wake )
+ {
++    unsigned int tries = 100000;
+     LONG state;
+ 
+     /* Pair with the barrier before the waiter's locked comparison: the wake
+@@ -933,6 +935,10 @@
+         if (!(state & FUTEX_QUEUE_LOCKED) &&
+             InterlockedCompareExchange( &queue->state, state | FUTEX_QUEUE_LOCKED, state ) == state)
+             return TRUE;
++        /* ExitProcess ends the other threads wherever they are. One that is still on its way out gives the
++         * lock back at once. If it stays locked its owner is gone, and the queue is left alone from then on.
++         * No call in this loop, it makes contended locks slower. */
++        if (ReadNoFence( &process_peers_ended ) && !--tries) return FALSE;
+         YieldProcessor();
+     }
+ }
+@@ -992,6 +998,7 @@
+ {
+     struct futex_queue *queue;
+     struct futex_entry entry;
++    BOOL locked;
+     NTSTATUS ret;
+ 
+     TRACE("addr %p cmp %p size %#Ix timeout %s\n", addr, cmp, size, debugstr_timeout( timeout ));
+@@ -1004,22 +1011,26 @@
+     entry.addr = addr;
+     entry.tid = GetCurrentThreadId();
+ 
+-    lock_futex_queue( queue, FALSE );
++    locked = lock_futex_queue( queue, FALSE );
+ 
+     /* Publish the locked bit before rechecking the address. If a wake read
+      * zero, its preceding value store cannot also be missed by this recheck. */
+     MemoryBarrier();
+     if (!compare_addr( addr, cmp, size ))
+     {
++        if (locked) unlock_futex_queue( queue );
++        return STATUS_SUCCESS;
++    }
++
++    if (locked)
++    {
++        if (!queue->queue.next)
++            list_init( &queue->queue );
++        list_add_tail( &queue->queue, &entry.entry );
++
+         unlock_futex_queue( queue );
+-        return STATUS_SUCCESS;
+-    }
+-
+-    if (!queue->queue.next)
+-        list_init( &queue->queue );
+-    list_add_tail( &queue->queue, &entry.entry );
+-
+-    unlock_futex_queue( queue );
++    }
++    else entry.addr = NULL;  /* in no queue, this last thread can only wait until its time is over */
+ 
+ #ifdef _WIN64
+     /* FineWine: a thread has one alert flag, and in a 32-bit program two waits can be using
+@@ -1046,10 +1057,12 @@
+     /* We may have already been removed by a call to RtlWakeAddressSingle() or RtlWakeAddressAll(). */
+     if (ReadPointerAcquire( (void * volatile *)&entry.addr ))
+     {
+-        lock_futex_queue( queue, FALSE );
+-        if (entry.addr)
+-            list_remove( &entry.entry );
+-        unlock_futex_queue( queue );
++        if (lock_futex_queue( queue, FALSE ))
++        {
++            if (entry.addr)
++                list_remove( &entry.entry );
++            unlock_futex_queue( queue );
++        }
+     }
+ 
+     TRACE("returning %#lx\n", ret);

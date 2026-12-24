@@ -1,0 +1,139 @@
+From: FineWine
+Subject: [PATCH] ntdll: Map an emulator's code buffer a second time, to write.
+
+macOS on Apple Silicon does not let memory be writable and executable at once.
+virtual_handle_fault() switches a page that Windows has as both. For the code
+buffer of an emulator that is two faults for each piece of new code and for each
+change, and more when other threads run code on the same page.
+
+Add a private class to NtQueryVirtualMemory that maps such memory a second
+time, only to write, and leaves the memory itself executable. NULL as the buffer
+removes the mapping. The emulator asks for it (patches/fex/0050) and writes there.
+
+The order inside matters. The kernel keeps both mappings of a page in place only
+if the first one becomes executable after the second one exists. Otherwise it
+takes the page out of one mapping whenever the other is used, at the cost of the
+faults this is meant to save (tests/perf/native/code-alias.c shows both).
+
+The second mapping is no view. NtQueryVirtualMemory reports its address as free
+and NtProtectVirtualMemory changes only the first one, so the caller must not
+protect or decommit the memory while both exist.
+
+Needs com.apple.security.cs.allow-unsigned-executable-memory in a program with
+the hardened runtime, as all translated code does.
+
+Generated-by: LLM
+---
+diff --git a/include/winternl.h b/include/winternl.h
+--- a/include/winternl.h
++++ b/include/winternl.h
+@@ -2441,6 +2441,7 @@
+     MemoryWineUnloadUnixLib,
+     MemoryFineWineCodeCRC = 0x4657,
+     MemoryFineWineMixedRead = 0x4659,
++    MemoryFineWineCodeAlias = 0x465a,
+ #endif
+ } MEMORY_INFORMATION_CLASS;
+ 
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -5659,7 +5659,88 @@
+         return STATUS_ACCESS_VIOLATION;
+     }
+     __ENDTRY
++    return STATUS_SUCCESS;
++}
++
++/* The second mappings that query_code_alias() has made, until they are really gone. virtual_mutex must be held. */
++struct code_alias
++{
++    struct list entry;
++    char       *base;
++    SIZE_T      size;
++    BYTE       *mapping;
++};
++static struct list code_aliases = LIST_INIT( code_aliases );
++
++static NTSTATUS remove_code_alias( struct code_alias *alias )
++{
++    kern_return_t ret = mach_vm_deallocate( mach_task_self(), (mach_vm_address_t)alias->mapping, alias->size );
++
++    if (ret)
++    {
++        ERR( "%p, second mapping %p: error %d\n", alias->base, alias->mapping, ret );
++        return STATUS_UNSUCCESSFUL;
++    }
++    list_remove( &alias->entry );
++    free( alias );
+     return STATUS_SUCCESS;
++}
++
++/* For an emulator's code buffer: maps memory that is writable and executable a second time, only to write, and leaves the
++ * memory itself executable. As long as the emulator writes through the second mapping, no page has to be switched. A write
++ * to the memory itself still works, by a fault (see virtual_handle_fault). buffer gets the address; NULL removes the mapping,
++ * which the caller does before it frees the memory. The memory must not be decommitted or protected in between: only the
++ * first mapping would change. The second one is no view, so NtQueryVirtualMemory and NtProtectVirtualMemory do not know it. */
++static NTSTATUS query_code_alias( char *base, void **buffer, SIZE_T size )
++{
++    struct code_alias *alias;
++    struct file_view *view;
++    NTSTATUS status = STATUS_SUCCESS;
++    BYTE vprot, *mapping = NULL;
++    sigset_t sigset;
++
++    if (!base || !size || ((ULONG_PTR)base & host_page_mask) || (size & host_page_mask)) return STATUS_INVALID_PARAMETER;
++
++    server_enter_uninterrupted_section( &virtual_mutex, &sigset );
++    LIST_FOR_EACH_ENTRY( alias, &code_aliases, struct code_alias, entry ) if (alias->base == base) goto found;
++    alias = NULL;
++found:
++    if (!buffer)
++    {
++        if (alias && alias->size == size) status = remove_code_alias( alias );
++        else status = STATUS_NOT_FOUND;
++    }
++    else if (alias) status = STATUS_CONFLICTING_ADDRESSES;
++    else if (!(view = find_view( base, size )) || !is_view_valloc( view ) || (view->protect & VPROT_WRITEWATCH) ||
++             get_vprot_range_size( base, size, ~0, &vprot ) != size || !is_exec_write_toggle_page( vprot ))
++        status = STATUS_INVALID_PAGE_PROTECTION;
++    else if (!(alias = malloc( sizeof(*alias) )) || !(mapping = map_alias( (ULONG_PTR)base, size, TRUE )))
++    {
++        free( alias );
++        status = STATUS_NO_MEMORY;
++    }
++    else
++    {
++        alias->base = base;
++        alias->size = size;
++        alias->mapping = mapping;
++        list_add_tail( &code_aliases, &alias->entry );
++        /* The order matters. macOS lets a page stay writable in one mapping and executable in another only if the second one
++         * went from writable to executable while the memory was shared already. Otherwise the kernel takes the page out of
++         * one mapping each time the other is used, which costs as much as the faults here. */
++        if (mprotect( base, size, PROT_READ | PROT_WRITE ) || mprotect( base, size, PROT_READ | PROT_EXEC ))
++        {
++            ERR( "%p, size %#lx: cannot change the protection, error %d\n", base, size, errno );
++            /* As such memory starts out. If this fails too, a fault still switches each page on its own. */
++            mprotect( base, size, PROT_READ | PROT_WRITE );
++            remove_code_alias( alias );
++            mapping = NULL;
++            status = STATUS_UNSUCCESSFUL;
++        }
++    }
++    server_leave_uninterrupted_section( &virtual_mutex, &sigset );
++    if (mapping) *buffer = mapping;
++    return status;
+ }
+ #endif
+ 
+@@ -7186,6 +7267,9 @@
+         case MemoryFineWineMixedRead:
+             if (process != GetCurrentProcess()) return STATUS_INVALID_HANDLE;
+             return query_mixed_read( (ULONG_PTR)addr, buffer, len );
++        case MemoryFineWineCodeAlias:
++            if (process != GetCurrentProcess()) return STATUS_INVALID_HANDLE;
++            return query_code_alias( (char *)addr, buffer, len );
+ #endif
+ 
+         case MemoryWineLoadUnixLib:

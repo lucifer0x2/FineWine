@@ -1,0 +1,36 @@
+d3d11: stream output also without a render target (FineWine)
+
+DXMT left out every draw without a render target, a depth buffer or a UAV. Stream
+output needs none of them, and no viewport either. Begin a pass for it that is as
+large as the viewports, but at least one pixel.
+
+Not in the build. Before this such draws did nothing, and DXMT's stream output is not
+complete: every draw begins at the offset given to SOSetTargets instead of behind the
+one before, the offset -1 (append) is used as a number, only the first target is
+written, and there is no DrawAuto. Do these first.
+
+Tests: tests/runtime/d3d11-stream-targets.c, alone (d3d11-stream-targets.alone.patch).
+
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 9a40d28..dbe1367 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -4656,12 +4656,16 @@ public:
+         dsv_info.PixelFormat = state_.OutputMerger.DSV->pixelFormat();
+         dsv_info.ReadOnlyFlags =  state_.OutputMerger.DSV->readonlyFlags();
+       } else if (effective_render_target == 0) {
+-        if (!state_.OutputMerger.UAVs.any_bound()) {
++        // FineWine: stream output needs no attachment, and no viewport either.
++        const bool streams = bool(com_cast<IMTLD3D11StreamOutputLayout>(state_.ShaderStages[PipelineStage::Geometry].Shader.ptr()));
++        if (!state_.OutputMerger.UAVs.any_bound() && !streams) {
+           DEBUG("No rendering attachment or uav is bounded");
+           return false;
+         }
+-        D3D11_ASSERT(state_.Rasterizer.NumViewports);
++        D3D11_ASSERT(state_.Rasterizer.NumViewports || streams);
+         pass_extent_ = ViewportExtent();
++        if (streams)
++          pass_extent_ = {std::max(pass_extent_.width, 1u), std::max(pass_extent_.height, 1u)};
+         render_target_width = pass_extent_.width;
+         render_target_height = pass_extent_.height;
+         sample_count = EffectiveSampleCount();

@@ -1,0 +1,51 @@
+airconv: stream output without a target stores nothing
+
+Without a target the vertex shader got address zero and stored behind it all the same, as far as the draw
+had vertices. Metal's shader validation reports that, and what lies there is not known. Direct3D 11 drops
+the output. Skip the stores if there is no address.
+
+Without the render patch stream-targets the shader can also find no zero there but what the table held
+before: a million numbers went into another buffer and ended in a page fault of the GPU.
+
+The shader cache key changes (AIRCONV_VERSION * 100 + 5), so cached shaders are made again once.
+
+Tests: tests/runtime/d3d11-stream-targets.c with MTL_SHADER_VALIDATION=1.
+
+diff --git a/src/airconv/nt/dxbc_io_helper.cpp b/src/airconv/nt/dxbc_io_helper.cpp
+index 624cba4..1600654 100644
+--- a/src/airconv/nt/dxbc_io_helper.cpp
++++ b/src/airconv/nt/dxbc_io_helper.cpp
+@@ -387,6 +387,11 @@ IOHelper::PopulateOutputStreamOutput(
+   auto slot0 = ir.CreateExtractValue(slot0_entry, {0});
+   auto adjusted_vertex_id = ir.CreateSub(vertex_id, base_vertex);
+   auto output_regs = ir.CreateBitOrPointerCast(io.output.ptr_int4, llvm::PointerType::get(types._int, 0));
++  // FineWine: without a target Direct3D 11 drops the output. Stores behind address zero can reach other memory.
++  auto store_bb = llvm::BasicBlock::Create(ir.getContext(), "so_store", function);
++  auto done_bb = llvm::BasicBlock::Create(ir.getContext(), "so_done", function);
++  ir.CreateCondBr(ir.CreateIsNull(slot0), done_bb, store_bb);
++  ir.SetInsertPoint(store_bb);
+   for (unsigned i = 0; i < vertex_so->num_elements; i++) {
+     auto &element = vertex_so->elements[i];
+     if (element.reg_id == 0xffffffff)
+@@ -399,6 +404,8 @@ IOHelper::PopulateOutputStreamOutput(
+     auto target_ptr = ir.CreateGEP(types._int, slot0, {ir.CreateLShr(target_offset, 2)});
+     ir.CreateStore(ir.CreateLoad(types._int, ptr), target_ptr, true);
+   }
++  ir.CreateBr(done_bb);
++  ir.SetInsertPoint(done_bb);
+   return StructRet;
+ }
+ 
+diff --git a/src/dxmt/dxmt_shader_cache.hpp b/src/dxmt/dxmt_shader_cache.hpp
+index 9ffe546..9be286e 100644
+--- a/src/dxmt/dxmt_shader_cache.hpp
++++ b/src/dxmt/dxmt_shader_cache.hpp
+@@ -7,7 +7,7 @@ namespace dxmt {
+ 
+ // FineWine: its patches change what airconv makes, so shaders cached by a build without them
+ // (or with fewer of them) must not be used: the last two digits count those patches
+-constexpr int kDXMTShaderCacheVersion = AIRCONV_VERSION * 100 + 4;
++constexpr int kDXMTShaderCacheVersion = AIRCONV_VERSION * 100 + 5;
+ 
+ class ShaderCache {
+ public:

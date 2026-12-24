@@ -1,0 +1,38 @@
+From: FineWine
+Subject: [PATCH] ntdll: The Mac main thread does not count as a Windows thread at the end.
+
+The main thread of the Mac process gets a thread in the server
+(apple_spawn_main_thread), but is not counted in nb_threads. If it makes its
+first request only when the process ends already, the server has closed its pipe,
+and abort_thread() counted it down like the others. With all other threads ended
+the count reached zero, and the process was gone with exit code 0 while the last
+Windows thread still ran the exit code of the program and its libraries.
+
+After its first request this cannot happen: the server refuses to register a
+thread without a TEB, so it knows no Unix thread to signal. The thread
+has to be late, which takes a busy Mac and a program that ends at once. It was
+found by reading and never seen by itself. With a delay of 0.3 seconds before
+the request (an inserted library) it happened in 40 of 40 runs, now in none.
+
+Do not count it. It does not end either, but goes on with its run loop, which
+the exit code may need (windows belong to this thread). A process that is ended
+from outside still goes with its last counted thread.
+
+Generated-by: LLM
+---
+diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
+--- a/dlls/ntdll/unix/thread.c
++++ b/dlls/ntdll/unix/thread.c
+@@ -1553,6 +1553,12 @@
+ void abort_thread( int status )
+ {
+     pthread_sigmask( SIG_BLOCK, &server_block_set, NULL );
++#ifdef __APPLE__
++    /* The main thread of the Mac process is not in nb_threads. It gets here when it comes to the server for
++     * the first time and the process ends already. If it counted, the process could be gone before the last
++     * Windows thread has run the exit code of the libraries, which may need this thread's run loop. */
++    if (pthread_main_np()) for (;;) CFRunLoopRun();
++#endif
+     if (InterlockedDecrement( &nb_threads ) <= 0) abort_process( status );
+     pthread_exit_wrapper( status, TRUE );
+ }

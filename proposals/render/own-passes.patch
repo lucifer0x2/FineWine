@@ -1,0 +1,50 @@
+dxmt: a pass of DXMT itself does not join those of the program (FineWine)
+
+A copy into a depth buffer with stencil and ClearView with a rectangle are draws of
+DXMT in a pass of their own. They set the states that they need, but not the
+rasterizer state, and the copy no scissor. When their pass joined the one before, they
+used what the program had set there: a small scissor, a cull mode that hides them, or
+wire frame. The copy then arrived in parts or not at all, and the clear was lost.
+Such a pass now stays alone. That costs one more load and store of its target, and
+only where it was joined before.
+
+Tests: tests/runtime/d3d11-inherited-state.c.
+
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index ee93605..9a40d28 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -4682,6 +4682,7 @@ public:
+         uint32_t dsv_planar_flags = DepthStencilPlanarFlags(dsv.PixelFormat);
+         auto& info = *ctx.startRenderPass(dsv_planar_flags, dsv.ReadOnlyFlags, rtvs.size(), *encoder_argbuf_size.get());
+         info.dsv_used_flags = 0;
++        info.of_application = true;
+         info.dsv_texture = dsv.Texture.ptr();
+ 
+         for (auto &rtv : rtvs.span()) {
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 3cb6841..0158415 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -1559,6 +1559,9 @@ ArgumentEncodingContext::hasDataDependency(EncoderData *latter, EncoderData *for
+ 
+ bool
+ ArgumentEncodingContext::isEncoderSignatureMatched(RenderEncoderData *r0, RenderEncoderData *r1) {
++  // FineWine: a draw of DXMT itself, for an upload or a ClearView, would inherit scissor, cull and fill mode of the former.
++  if (!r0->of_application || !r1->of_application)
++    return false;
+   // FIXME: it can be different?
+   if (r0->render_target_count != r1->render_target_count)
+     return false;
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index 6ee4ccd..6fed8b8 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -211,6 +211,7 @@ struct RenderEncoderData : EncoderData {
+   uint8_t dsv_readonly_flags;
+   uint8_t dsv_used_flags = 3; // FineWine: planes that a draw may test or write. The passes of the application begin with none.
+   bool dsv_sampled = false;   // FineWine: a shader also has the depth buffer as a resource, which needs a read-only view.
++  bool of_application = false; // FineWine: a pass of DXMT itself sets only some of the states, so it stays alone.
+   const Texture *dsv_texture = nullptr;
+   uint8_t render_target_count;
+   bool use_visibility_result = 0;

@@ -1,0 +1,51 @@
+d3d11: stream output goes to the targets that are bound (FineWine)
+
+The targets of stream output were missing where a context gets its state back: after
+ExecuteCommandList and FinishCommandList that restore it, and in
+SwapDeviceContextState. The next draw wrote into the buffer of the command list, or
+nowhere. They were not reset with the rest of the state either.
+Without any target the table of the targets was not written at all in a new pass. If
+that pass joins the one before, the draw found the table of the last draw there and
+wrote over its output. Write it for every pipeline with stream output.
+
+Tests: tests/runtime/d3d11-stream-targets.c, all cases but uav.
+
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index f56a584..ee93605 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -4813,6 +4813,8 @@ public:
+     auto so_layout = com_cast<IMTLD3D11StreamOutputLayout>(state_.ShaderStages[PipelineStage::Geometry].Shader.ptr());
+     if (unlikely(so_layout)) {
+       Desc.SOLayout = so_layout.ptr();
++      // FineWine: also without any target. Otherwise the draw writes where the last one of a pass that this one joins wrote.
++      state_.StreamOutput.Targets.set_dirty();
+     } else {
+       Desc.SOLayout = nullptr;
+     }
+@@ -5255,6 +5257,13 @@ public:
+       });
+     }
+ 
++    // FineWine: the targets were left out, so the next draw wrote to those of the list, or to none.
++    for (const auto &[slot, entry] : state_.StreamOutput.Targets) {
++      EmitST([=, buffer = entry.Buffer->buffer(), offset = entry.Offset](ArgumentEncodingContext &enc) mutable {
++        enc.bindStreamOutputBuffer(slot, offset, forward_rc(buffer), {});
++      });
++    }
++
+     {
+       RestoreEncodingContextStageState<PipelineStage::Vertex>();
+       RestoreEncodingContextStageState<PipelineStage::Pixel>();
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index 2cb5d51..6ee4ccd 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -540,6 +540,7 @@ public:
+ 
+   void clearState() {
+     vbuf_ = {{}};
++    so_ = {{}}; // FineWine
+     ibuf_ = {};
+     cbuf_ = {{}};
+     sampler_ = {{}};
