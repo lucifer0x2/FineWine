@@ -12,6 +12,7 @@ CrossBench3D, Pagoda Garden, 2560x1440, VSync off, offline, the Windows build th
 | Runtime with this work, 3 runs | 9.32, 9.32, 9.32 ms | 107.3 | 16.7 ms | 12% |
 | Runtime before task 005, 1 run | 11.70 ms | 85.5 | 20.8 ms | 44% |
 
+- An hour later both sides were slower on the same Mac: native 10.17, runtime 10.03 ms (one run each, one after the other, GPU at 1380 MHz). A system dialog lay on the screen then, which may be the reason. So the runtime is level with native Metal or slightly ahead, and the FPS of one day do not compare with those of another.
 - With free frame delivery only parts of the work were measured: native 9.31 ms, before 11.42 ms, the divisions alone 10.0 ms. The complete runtime was not measured there, because macOS stayed in the grid.
 
 - macOS switches by itself between free frame delivery and a 120 Hz grid ("display state"). Compare only runs of the same state. In the grid most frames take exactly 8.33 ms, so averages near 9.3 ms leave little to gain there.
@@ -47,6 +48,16 @@ Identity V, a private clone of the app and its profile, title screen (it limits 
 - At most six pipelines were built after the start, so package B3 of the task has no reason yet.
 - Play in the training room is not measured.
 
+## Proposals, written and tested but not in the runtime
+
+| What | Effect | State |
+| --- | --- | --- |
+| Translated code is written through a second mapping of the code buffer (A4 of the task) | macOS no longer flips pages between writable and executable. First run of 40,000 functions 1460 to 376 ms, loading frame of Identity V 4.5 to 3.8 s | Behind `FEX_CODEALIAS=1`, off by default. Not tried in a match. The running mapping has to change from writable to executable after the second one exists, or macOS flips it all the same |
+| Three older mistakes of DXMT: shaders that could not be translated, stream output targets after a command list, state that DXMT's own passes inherit | Wrong pictures or an end of the program in rare cases | Three small patches with tests, pictures as before |
+| A lock of ntdll that an ended thread still holds | About 1 in 60 processes of a test that provokes it never end, x64 too | One small patch, 0 of 960 after it |
+
+DXMT's stream output is incomplete beyond that: a second draw overwrites what the first one wrote, and without a render target nothing is drawn.
+
 ## Defects found on the way
 
 All are older than task 005 unless noted, and each has a program in `tests/runtime`.
@@ -64,7 +75,7 @@ All are older than task 005 unless noted, and each has a program in `tests/runti
 
 Known and left:
 
-- `exit-while-starting.c`, 32-bit: about 1 in 100 processes that are ended while they start threads stay as a Mac process without Windows threads.
+- About 1 in 100 processes of `exit-while-starting.c` (32-bit) that are ended while they start threads never end. The cause is known, see the proposals.
 - One x64 run of it ended without output and with exit code 0. 158 runs after that were right.
 - fex `0046` makes a change of translated code slower: 112 us instead of 34 with 60 idle threads, 490 in 32-bit.
 
