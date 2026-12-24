@@ -368,7 +368,7 @@ if [ -n "$gst_missing" ]; then
     rmdir "$SRC/sources/glib/subprojects/gvdb" 2>/dev/null || true
   fi
   # GStreamer's parser needs bison 2.4 or newer; macOS's own /usr/bin/bison is 2.3. Homebrew's
-  # bison (installed by build-finewine-runtime.sh deps) is keg-only, so not on PATH by itself.
+  # bison (a build tool, checked by build-finewine-runtime.sh deps) is keg-only, so not on PATH by itself.
   BISON_BIN=""
   if command -v brew >/dev/null 2>&1 && [ -x "$(brew --prefix bison 2>/dev/null)/bin/bison" ]; then
     BISON_BIN="$(brew --prefix bison)/bin"

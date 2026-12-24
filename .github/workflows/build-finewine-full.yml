@@ -212,12 +212,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The runtime's script installs what Wine needs; these are for FEX, DXMT, DXVK (whose
-          # shaders glslang compiles), MoltenVK and mtld3d's Mac side (rust). KosmicKrisp's
-          # build uses meson, ninja, cmake and glslang too, Homebrew's LLVM and pkgconf (both
-          # installed by the runtime's script below) and zstd, which LLVM's libraries ask for.
-          # osslsigncode signs nvngx.dll for Streamline (scripts/build-dxmt.sh).
-          brew install cmake ninja meson glslang rust zstd osslsigncode
+          # Wine needs bison, pkgconf, llvm, lld and molten-vk. The others are for FEX, DXMT, DXVK
+          # (whose shaders glslang compiles), MoltenVK and mtld3d's Mac side (rust). KosmicKrisp's
+          # build uses meson, ninja, cmake, glslang, LLVM and pkgconf too, and zstd, which LLVM's
+          # libraries ask for. osslsigncode signs nvngx.dll for Streamline (scripts/build-dxmt.sh).
+          # The runtime's script installs nothing. It checks the versions against
+          # finewine-sources.lock and stops if Homebrew has moved on.
+          brew install bison pkgconf llvm lld molten-vk cmake ninja meson glslang rust zstd osslsigncode
           ./scripts/build-finewine-runtime.sh deps
 
       # DXMT compiles its shaders with Apple's Metal compiler, which recent Xcodes download
