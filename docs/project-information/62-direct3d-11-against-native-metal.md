@@ -28,7 +28,7 @@ CrossBench3D, Pagoda Garden, 2560x1440, VSync off, offline, the Windows build th
 | DXMT's copy into the drawable | 0.13 to 0.2 | open; the program flushes before `Present`, and back buffer and drawable differ in format |
 
 - **Do not compress R32F.** SSAO reads a copy of the depth at points far apart. From compressed memory that took 2.97 ms instead of 1.76 ms, and native Metal pays the same. Compressing everything but R32F gained 0.89 ms, compressing everything 0.38 ms.
-- A division by a reciprocal is at most 1.74 ULP off, which Direct3D 11 allows. Stages before the rasterizer and pixel shaders that write depth stay exact, because later passes compare those results for equality.
+- Direct3D 11 allows a division by a reciprocal: the reciprocal within 1 ULP, the product within 0.5. In a sample of 16.7 million pairs on an M3 Pro the largest error was 1.74 ULP. That is what was seen, not a proven limit for all inputs or other GPUs. Stages before the rasterizer and pixel shaders that write depth stay exact, because later passes compare those results for equality.
 
 No gain, measured: load and store actions (102,058 loads less, nothing), frame latency, constant buffers bound directly, vertex descriptors instead of pulling, all other fast-math flags, half precision (Unity's native shaders use full floats too).
 
@@ -50,6 +50,8 @@ Identity V, a private clone of the app and its profile, title screen (it limits 
 
 ## Proposals, written and tested but not in the runtime
 
+The patches and their tests are on the branch `proposals/after-task-005`, folder `proposals/`.
+
 | What | Effect | State |
 | --- | --- | --- |
 | Translated code is written through a second mapping of the code buffer (A4 of the task) | macOS no longer flips pages between writable and executable. First run of 40,000 functions 1460 to 376 ms, loading frame of Identity V 4.5 to 3.8 s | Behind `FEX_CODEALIAS=1`, off by default. Not tried in a match. The running mapping has to change from writable to executable after the second one exists, or macOS flips it all the same |
@@ -68,8 +70,10 @@ All are older than task 005 unless noted, and each has a program in `tests/runti
 | Wine server | Programs that started at the same moment could hang the whole prefix for good, for two reasons: ports of another process were thrown away (`0171`), and a queue of five messages filled up on a busy Mac (`0175`) |
 | Wine | A program that ended while it drew was cut off, and macOS wrote a crash report (`0172`) |
 | Wine server | Keys created by their full path could be lost at a normal exit (`0173`) |
+| Wine server | A registry file that could not be loaded left an empty key behind, also on disk (`0173`) |
 | Wine server | A call into another process never came back when its thread was killed (`0174`) |
 | FEX | Code that was changed went on running through a link or a return address (`0042`, `0046`) |
+| FEX | Code went on running after another process had taken away the whole allocation (`0033`) |
 | FEX | A very large translation ended an x64 program (`0044`, `0045`) |
 | FEX | 32-bit: a thread that took a code page away hung another that translated it (`0032`) |
 | DXMT | A draw could miss what an earlier one wrote through a UAV, new textures could lose their content while many were loaded, two stream output layouts shared a pipeline, and a device that was released while pipelines were built hung or crashed (table in [scripts/identityv/README.md](../../scripts/identityv/README.md)) |
@@ -77,6 +81,7 @@ All are older than task 005 unless noted, and each has a program in `tests/runti
 Known and left:
 
 - About 1 in 100 processes of `exit-while-starting.c` (32-bit) that are ended while they start threads never end. The cause is known, see the proposals.
+- `RegLoadKey` with an empty name ends the Wine server. It needs the privilege to restore files.
 - Code that runs at the end of a process and takes an SRW lock of a thread that was ended waits for good. Critical sections are let through.
 - One x64 run of `exit-while-starting.c` ended without output and with exit code 0. 158 runs after that were right.
 - fex `0046` makes a change of translated code slower: 112 us instead of 34 with 60 idle threads, 490 in 32-bit.

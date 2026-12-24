@@ -119,7 +119,25 @@ Full requirements, a manual (auditable) deployment, the bottle setup and launch 
 
 **Patched CrossOver.** Tested on an Apple **M4 Pro** (MacBook Pro 12-core, 24 GB), macOS 27.0, CrossOver 26.2/26.3: **120 FPS on Max settings** with **DXMT + `-force-d3d11`**, about 8–12 GB of RAM. A base M1–M4 with 16 GB reaches about 45–60 FPS on Medium/Low. Performance is bound by CPU and RAM more than by the GPU.
 
-**FineWine standalone.** Measured layer by layer, not yet as game frame rates: on an Apple M3, x64 code under FEX runs integer and memory work at about native speed, and a Direct3D 11 frame of 10,000 draws takes 6.0 ms as ARM64 and 8.3 ms as x64. MSync, automatic MetalFX upscaling and Game Mode are on by default.
+**FineWine standalone.** On an Apple M3, x64 code under FEX runs integer and memory work at about native speed. MSync, automatic MetalFX upscaling and Game Mode are on by default.
+
+Before and after the rewrites for 120 FPS (December 2026), on an **M3 Pro** with 18 GB and macOS 26.7.3:
+
+| CrossBench3D, Direct3D 11, 2560x1440, VSync off | Before | After | Native Metal version |
+| --- | --- | --- | --- |
+| Average FPS | 85.5 | **107.3** (+25%) | 103.9 |
+| Average time of a frame | 11.70 ms | **9.32 ms** | 9.63 ms |
+| 99% of the frames are faster than | 20.8 ms | **16.7 ms** | 16.7 ms |
+
+| What makes single frames long | Before | After |
+| --- | --- | --- |
+| Identity V, longest frame while loading | 5.5 to 6.2 s | **4.7 to 4.9 s** |
+| Identity V, longest frame around the save of the registry | 48 to 67 ms | **25 ms** |
+| 10,000 draws with new constants, x64 | 6.8 to 7.1 ms | **3.7 to 3.8 ms** |
+| First calls while another thread reads a file, 3,000 calls | 307 to 315 ms | **68 to 70 ms** |
+| `Sleep(7)` ends late by (p99), normal and below-normal thread | 1.8 and 28 ms | **0.05 and 0.06 ms** |
+
+CrossBench3D is one scene, and an hour later the two sides were closer (10.03 against 10.17 ms), so read it as level with native Metal. Identity V was measured up to its log-in, where it limits itself to 60 FPS; matches are not measured yet. These builds are not a release. Causes, method and limits: [62-direct3d-11-against-native-metal.md](docs/project-information/62-direct3d-11-against-native-metal.md).
 
 > [!NOTE]
 > **MacBook Air is supported**, with **16 GB of RAM or more recommended**. It has no fan, so it throttles under sustained load: expect about 90 °C, and frame rates that start high and drop after several minutes of play. Lower settings, a frame-rate cap or MetalFX upscaling help it hold a steadier rate, and so does a cooling pad or a hard, flat surface. This applies to both FineWine and the patched CrossOver.
@@ -133,7 +151,7 @@ More on performance:
 
 - [docs/performance.md](docs/performance.md) — FPS targets per chip, thermals, swap pressure and tuning for the patched CrossOver.
 - [docs/14-performance-on-16gb-macs.md](docs/14-performance-on-16gb-macs.md) — 16 GB machines.
-- [22-performance.md](docs/project-information/22-performance.md) and [29-performance-analysis.md](docs/project-information/29-performance-analysis.md) — the FineWine runtime's measurements.
+- [22-performance.md](docs/project-information/22-performance.md) and [29-performance-analysis.md](docs/project-information/29-performance-analysis.md) — the FineWine runtime's earlier measurements, layer by layer.
 
 ---
 

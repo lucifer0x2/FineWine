@@ -55,10 +55,10 @@ python3 -I -B tests/check-local-fork.py
 
 ## Step 3 · Build DXMT
 
-**Not approved yet. Ask the user first.** On the Pro, `build/idv.ovKFXPb9` is the completed base:
+**Not approved yet. Ask the user first.** On the Pro, `build/idv.EEWEZVft` is the completed base:
 
 ```sh
-bash scripts/identityv/render/build.sh "$PWD/build/idv.ovKFXPb9" --graphics
+bash scripts/identityv/render/build.sh "$PWD/build/idv.EEWEZVft" --graphics
 ```
 
 It works in a new `build/idv-render.XXXXXXXX`, builds offline and prints the path of the new runtime. It leaves the installed app, its wineserver and the existing runtimes alone. So should you: do not replace `build/identityv-graphics/Runtime` and do not install the result.
