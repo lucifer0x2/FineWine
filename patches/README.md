@@ -533,7 +533,7 @@ Doc numbers below refer to [`docs/project-information/`](../docs/project-informa
 | `0170` | server: write the registry on a thread, from a copy (the server answered nobody for 50 ms every 30 s) | FineWine |
 | `0171` | server: keep Mach ports that arrive for a thread of another process (programs started at once hung the prefix) | FineWine |
 | `0172` | ntdll: a killed thread skips the destructors of its thread data (crash report when a program ended while it drew) | FineWine |
-| `0173` | server: save changes below keys that were created by their full path or loaded, and keys that only have volatile subkeys | FineWine |
+| `0173` | server: save changes below keys that were created by their full path or loaded, and keys that only have volatile subkeys; a load that fails leaves no key | FineWine |
 | `0174` | server: end calls that a killed thread was executing for another process (`VirtualProtectEx` never returned) | FineWine |
 | `0175` | server: a longer queue for the ports of new processes (many programs started at once on a busy Mac hung the prefix) | FineWine |
 
@@ -1366,7 +1366,8 @@ input-method ones:
   thread now leaves by the kernel call `__bsdthread_terminate`. Tests: `tests/runtime/exit-while-drawing.c`
   and `tests/runtime/killed-threads.c`.
 - `0173-server-save-every-change-of-the-registry.patch`: a new key is marked as modified from the start, and a
-  change below it did not mark the keys above it. If nothing else changed, the branch was not saved. Test:
+  change below it did not mark the keys above it. If nothing else changed, the branch was not saved. A load
+  of a file that is no hive failed, but its empty key stayed and was saved; now it is taken away again. Test:
   `tests/runtime/registry-paths.c`.
 - `0174-server-answer-calls-that-a-killed-thread-was-executing.patch`: the server ended the calls in the queue
   of a killed thread, but not one that it had begun. A begun call may have been done, only its result is lost,
@@ -1430,7 +1431,7 @@ in both precision modes.
 | `0030` | do not suspend a thread that holds a lock of the emulator |
 | `0031` | ARM64EC: leave threads of other processes alone in `ThreadTerm` |
 | `0032` | WOW64: a fault in the decoder waits for no lock |
-| `0033` | take over the current protection when another process has changed it |
+| `0033` | take over the current protection when another process has changed it, also without a size |
 | `0034` | WOW64: do not suspend a thread that holds work items |
 | `0035` | no thread is ended with a lock of the emulator when the process ends |
 | `0036` | replace a full code buffer only once |
@@ -1585,8 +1586,10 @@ in both precision modes.
 - `0032`: a 32-bit program hung for good if one thread took a page of code away while another translated
   it. x64 has had this since `0018`. Test: `tests/runtime/code-take-away.c`.
 - `0033`: a change of protection by another process, taken in late, replaced a newer one of the program
-  itself. Writable code then counted as read-only, and old code ran from there on. Test:
-  `tests/runtime/code-late-notice.c`, case `protect`.
+  itself. Writable code then counted as read-only, and old code ran from there on. When another process
+  decommitted a whole allocation, the notice had no size and was ignored, so calls of code that was gone
+  ran it in 400 of 400 tries instead of failing. Test: `tests/runtime/code-late-notice.c`, cases `protect`
+  and `decommit`.
 - `0034`: a 32-bit thread suspended between two such notices kept the rest to itself. Same test, case
   `suspend`.
 - `0035`: at the end of a process a thread that was starting or ending could be ended with a lock of FEX,

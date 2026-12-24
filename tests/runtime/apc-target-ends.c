@@ -121,6 +121,7 @@ static int check_blocks(int round)
         if ((char *)info.BaseAddress + info.RegionSize <= address) break;
         address = (char *)info.BaseAddress + info.RegionSize;
     }
+    if (!address) { printf("mode m, round %d: the target cannot be queried, error %lu\n", round, GetLastError()); return 1; }
     if (blocks > refused) printf("mode m, round %d: after %ld calls %d blocks are left, but only %ld calls failed: allocated TWICE\n", round, calls, blocks, refused);
     return blocks > refused;
 }
@@ -167,6 +168,7 @@ static int one_round(const char *self, char mode, int round)
     if (single) Sleep(50);
     thread = CreateThread(NULL, 0, mode == 'c' ? starter : mode == 'm' ? allocator : caller, NULL, 0, NULL);
     for (i = 0; calls < 3 && i < 10000 && !ended; ++i) Sleep(1);
+    if (calls < 3 || ended) printf("mode %c, round %d: %s before anything was ended, error %lu\n", mode, round, ended ? "the calls failed" : "HUNG", last_error), failed = 1;
     Sleep(rand() % 8);
     if (mode == 'p') TerminateProcess(target, 7);
     else if (mode == 'e') InterlockedExchange(&shared->end, 1);
@@ -183,14 +185,15 @@ static int one_round(const char *self, char mode, int round)
         if (mode != 't')
         {
             stop = 1;
-            if (!failed && !WaitForSingleObject(thread, 10000)) failed = mode == 'c' ? check_counters(round) : check_blocks(round), all_refused += refused;
+            if (!failed && WaitForSingleObject(thread, 10000)) printf("mode %c, round %d: HUNG when told to stop, after %ld calls\n", mode, round, calls), failed = 1;
+            if (!failed) failed = mode == 'c' ? check_counters(round) : check_blocks(round), all_refused += refused;
             last_error = ERROR_ACCESS_DENIED;
         }
         TerminateProcess(target, 7);
     }
     if (!failed && WaitForSingleObject(thread, 10000)) printf("mode %c, round %d: HUNG after %ld calls\n", mode, round, calls), failed = 1;
     if (!failed && last_error != ERROR_ACCESS_DENIED) printf("mode %c, round %d: ended with error %lu\n", mode, round, last_error), failed = 1;
-    WaitForSingleObject(target, 5000);
+    if (WaitForSingleObject(target, 5000) && !failed) printf("mode %c, round %d: the target did not end\n", mode, round), failed = 1;
     if (!failed) CloseHandle(thread), CloseHandle(info.hProcess);
     CloseHandle(info.hThread);
     if (single) for (i = 0; i < THREADS; ++i) CloseHandle(threads[i]);

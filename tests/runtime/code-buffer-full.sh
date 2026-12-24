@@ -6,8 +6,10 @@
 # or a failure of the program itself make the test fail. WINEPREFIX has to be set.
 set -uo pipefail
 [ $# = 2 ] || { sed -n 2p "$0"; exit 2; }
+[ -n "${WINEPREFIX:-}" ] || { echo "code-buffer-full.sh: set WINEPREFIX to a disposable prefix"; exit 2; }
 log=$(mktemp "${TMPDIR:-/tmp}/code-buffer-full.XXXXXX"); trap 'rm -f "$log"' EXIT
-out=$(FEX_LOGCODEBUFFERS=1 "$1" "$2" </dev/null 2>"$log" | tr -d '\r' | tail -n 1)
+out=$(FEX_LOGCODEBUFFERS=1 "$1" "$2" </dev/null 2>"$log" | tr -d '\r' | tail -n 1); code=$?    # of the program, by pipefail
+[ $code = 0 ] || { echo "code-buffer-full.sh: FAILED, the program ended with $code and said '$out'"; exit 1; }
 case "$out" in "code-buffer-full: ok "*) ;; *) echo "code-buffer-full.sh: FAILED, the program said '$out'"; exit 1 ;; esac
 grep -a "Code buffer replaced: time " "$log" | tr -d '\r' | sed 's/.*replaced: time //' | sort -n | awk -F', ' '
     { time = $1 + 0; $1 = ""; if ($0 == last && time - before < 0.1) twice++; last = $0; before = time }

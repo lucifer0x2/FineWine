@@ -15,9 +15,16 @@ another process after that brings an item of its own. HandleSectionMap does the 
 for new views. This replaces LockMemoryCall of 0030 and covers VirtualProtectEx,
 VirtualAllocEx and VirtualFreeEx.
 
+The item for a decommit of a whole allocation has no size, because Wine reports none.
+It stands for the allocation that is there now. If that was released since, the release
+has a notice of its own, with a size.
+
 Test: tests/runtime/code-late-notice.c, case protect, 3 runs each for x64 and 32-bit
 on an M3 Pro. Before, one late item was enough: 297,800 to 299,600 of 300,000 calls
 ran old code. After, none.
+Case decommit, 3 runs each for x64 and 32-bit: without the part for items without a size,
+400 of 400 calls ran code that was gone. After, all of them fault. New code that the other
+process writes after a new commit ran in both cases: a commit has an item with a size.
 
 diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
 index ea9848d..ce892c5 100644
@@ -99,15 +106,22 @@ index ea9848d..ce892c5 100644
        InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), NewProt);
      }
 diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
-index be037a0..c834b8e 100644
+index be037a0..46fe47e 100644
 --- a/Source/Windows/Common/InvalidationTracker.cpp
 +++ b/Source/Windows/Common/InvalidationTracker.cpp
-@@ -235,6 +235,18 @@ bool InvalidationTracker::HandleSectionMap(uint64_t Address, uint64_t Size) {
+@@ -235,6 +235,25 @@ bool InvalidationTracker::HandleSectionMap(uint64_t Address, uint64_t Size) {
    return IsImage;
  }
  
 +void InvalidationTracker::HandleForeignChange(uint64_t Address, uint64_t Size) {
 +  // The caller holds the lock that every change of this process holds. A newer one of another process has a notice of its own.
++  if (!Size) {
++    // Only MEM_DECOMMIT of a whole allocation comes without its size. If that has been released since, there is nothing to
++    // take over: a release is always reported with the size.
++    const auto Whole = QueryAllocationRange(Address);
++    Address = Whole.Base;
++    Size = Whole.Size;
++  }
 +  const uint64_t End = Address + Size;
 +  MEMORY_BASIC_INFORMATION Info;
 +  while (Address < End &&

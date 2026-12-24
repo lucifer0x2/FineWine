@@ -17,7 +17,14 @@ Also save a key without values of which all subkeys are volatile. It was left
 out, because a key with subkeys is saved together with them, but volatile ones
 are not saved.
 
-Test: tests/runtime/registry-paths.c.
+NtLoadKey of a file that is no registry file left an empty key behind, and that
+was saved with the next change of the branch. A load that fails now marks
+nothing, and takes the key away again if it has made it. The error stays. One
+that was there before stays too.
+
+Test: tests/runtime/registry-paths.c. Without the last part the load of a text
+file fails with ERROR_NOT_REGISTRY_FILE, but its key exists, also in system.reg
+after a normal end of the server.
 
 Generated-by: LLM
 ---
@@ -72,11 +79,15 @@ diff --git a/server/registry.c b/server/registry.c
              if (debug_level > 1) dump_operation( key, NULL, "Create" );
          }
          release_object( key );
-@@ -2561,6 +2572,7 @@
+@@ -2560,7 +2571,11 @@
+ 
      if ((key = create_named_object( &params )))
      {
++        int created = get_error() != STATUS_OBJECT_NAME_EXISTS;
++
          load_registry( key, req->file );
-+        make_dirty( key );
++        if (!get_error() || get_error() == STATUS_OBJECT_NAME_EXISTS) make_dirty( key );
++        else if (created) unlink_named_object( &key->obj );  /* leave no trace of a file that can't be loaded */
          release_object( key );
      }
      if (parent) release_object( parent );
