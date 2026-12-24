@@ -535,6 +535,7 @@ Doc numbers below refer to [`docs/project-information/`](../docs/project-informa
 | `0172` | ntdll: a killed thread skips the destructors of its thread data (crash report when a program ended while it drew) | FineWine |
 | `0173` | server: save changes below keys that were created by their full path or loaded, and keys that only have volatile subkeys | FineWine |
 | `0174` | server: end calls that a killed thread was executing for another process (`VirtualProtectEx` never returned) | FineWine |
+| `0175` | server: a longer queue for the ports of new processes (many programs started at once on a busy Mac hung the prefix) | FineWine |
 
 Not in the folder: `0089` (never used), `0104` and `0125` (dropped, upstream in Wine 12).
 
@@ -1371,6 +1372,11 @@ input-method ones:
   of a killed thread, but not one that it had begun. A begun call may have been done, only its result is lost,
   so the caller gets `STATUS_THREAD_IS_TERMINATING` (`ERROR_ACCESS_DENIED`) and does not repeat it; queries and flushes
   are repeated. Test: `tests/runtime/apc-target-ends.c`.
+- `0175-server-the-queue-for-new-processes-does-not-fill-up.patch`: a new process sends two messages to one port
+  of the server, which reads it only when a process asks after both. The queue took 5: five processes between
+  their two messages waited for good, and so did the prefix. Seen without help in 4 of 92 runs under load,
+  and in every run with a pause of 20 ms between the messages, never after. Now it takes 1024, the most
+  an ordinary user may set. Test: `tests/runtime/start-together.c`.
 
 Dropped in the move to Wine 12.0-rc1 because upstream has them (doc 54): `0104` (msi: x64 custom
 actions in an x64/ARM64EC custom action server on ARM64; upstream a1e2ee08) and `0125` (win32u:

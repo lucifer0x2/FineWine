@@ -3,6 +3,8 @@
  *
  * Every new process sends the server two Mach ports, and all processes send them to the same port of the server. Before runtime patch
  * 0171 the server threw ports away that arrived while it looked for those of another process, and later waited for them forever.
+ * Before 0175 the queue of that port took only 5 messages. Five programs that had each sent the first of their two filled it, waited for
+ * room, and could not ask the server to read. That is rare: it takes a busy Mac, and several runs.
  * Then nothing in the prefix goes on, this program neither: run it with a time limit, and kill the server with SIGKILL after a hang.
  * Build: x86_64-w64-mingw32-clang -O2 -o start-together.exe start-together.c */
 #include <windows.h>
