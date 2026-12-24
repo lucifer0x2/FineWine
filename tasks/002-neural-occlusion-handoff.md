@@ -11,7 +11,6 @@ State on 2026-12-22, branch `research/faster-nnao`. To be continued on the MacBo
 | | MacBook Pro, M3 Pro | MacBook Air, M5 |
 |---|---|---|
 | Can do | Steps 1 to 3. The only Mac that can build DXMT | Step 4. The only Mac with Zig, which the benchmark needs |
-| Connection | Cannot reach the Air | Can reach the Pro by SSH |
 
 ## Step 1 · Check the starting point
 
@@ -56,10 +55,10 @@ python3 -I -B tests/check-local-fork.py
 
 ## Step 3 · Build DXMT
 
-**Not approved yet. Ask the user first.** On the Pro, `build/idv.DfKBtpQB` is the completed base:
+**Not approved yet. Ask the user first.** On the Pro, `build/idv.ovKFXPb9` is the completed base:
 
 ```sh
-bash scripts/identityv/render/build.sh "$PWD/build/idv.DfKBtpQB" --graphics
+bash scripts/identityv/render/build.sh "$PWD/build/idv.ovKFXPb9" --graphics
 ```
 
 It works in a new `build/idv-render.XXXXXXXX`, builds offline and prints the path of the new runtime. It leaves the installed app, its wineserver and the existing runtimes alone. So should you: do not replace `build/identityv-graphics/Runtime` and do not install the result.
@@ -68,11 +67,11 @@ Then stop and report the path to the user. The Pro cannot test it.
 
 ## Step 4 · Test on the Air
 
-The user starts this on the Air. `PRO` is the address of the Pro, `BUILD` the folder from step 3 with its full path.
+The user starts this on the Air. `RUNTIME` is a copy of the runtime from step 3.
 
 ```sh
 mkdir -p build/nnao && cp -cR build/identityv-graphics/Runtime build/nnao/Runtime
-rsync -rlc "PRO:BUILD/Runtime/" build/nnao/Runtime/    # by content: only 3 of 2,330 files differed last time
+rsync -rlc "RUNTIME/" build/nnao/Runtime/    # by content: only 3 of 2,330 files differed last time
 R=$PWD/build/nnao/Runtime
 tests/idvbench/run.sh "$R" --effects nnao -- capture 240 --monitor 1
 tests/idvbench/run.sh "$R" --effects off -- bench --pace free --monitor 1

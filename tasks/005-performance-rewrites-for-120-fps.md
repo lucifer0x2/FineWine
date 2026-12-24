@@ -96,7 +96,7 @@ Keep the interface of the lookup cache: `FindBlock`, `AddBlockMapping`, `AddBloc
 
 ## Package B · DXMT pipelines
 
-Line numbers are those of the pinned DXMT with `patches/dxmt` applied, as in `build/idv.DfKBtpQB/dxmt-src`, below `src/`.
+Line numbers are those of the pinned DXMT with `patches/dxmt` applied, as in `build/idv.ovKFXPb9/dxmt-src`, below `src/`.
 
 ### What happens today
 
@@ -170,7 +170,7 @@ The Pro is the only Mac that can build. These folders exist there under `build/`
 
 | Folder | Content |
 |---|---|
-| `idv.DfKBtpQB` | The complete base: sources, tools, LLVM and a verified runtime. FEX patches to 0023 |
+| `idv.ovKFXPb9` | The complete base: sources, tools, LLVM and a verified runtime, with all patches of task 005 |
 | `idv-fex` | FEX source and build with patches to 0025 |
 | `idv-render.srcKmmrx` | Newest renderer build with the pipeline trace. Its `Runtime` has the FEX of the base |
 
@@ -179,7 +179,7 @@ The Pro is the only Mac that can build. These folders exist there under `build/`
 ```sh
 mkdir -p build/perf-fex
 cp -cR build/idv-fex/fex-src build/perf-fex/fex-src
-ln -s "$PWD/build/idv.DfKBtpQB/llvm-mingw" build/perf-fex/llvm-mingw
+ln -s "$PWD/build/idv.ovKFXPb9/llvm-mingw" build/perf-fex/llvm-mingw
 cp -cR build/idv-render.srcKmmrx/Runtime build/perf-fex/finewine-runtime
 export BUILD_DIR="$PWD/build/perf-fex"
 scripts/build-fex.sh build && scripts/build-fex.sh install
@@ -189,7 +189,7 @@ tests/perf/run.sh "$BUILD_DIR/finewine-runtime" reads fill
 **DXMT, about a minute.** Prints the path of the new runtime.
 
 ```sh
-bash scripts/identityv/render/build.sh "$PWD/build/idv.DfKBtpQB" --graphics
+bash scripts/identityv/render/build.sh "$PWD/build/idv.ovKFXPb9" --graphics
 ```
 
 **Wine.** The build tree of the base has absolute paths to itself. Running `make` in it would change the base, and a copy would still point there. The safe way is a new private build, which works offline from `build/identityv-inputs`. The last one took about 40 minutes, 7 of them for Wine.
@@ -205,7 +205,7 @@ A shorter loop for `ntdll.so` and `wineserver` alone would help package C. Nobod
 - **A prefix has its own copy of FEX** in `system32`. A new FEX in a Runtime does nothing for an old prefix. `tests/perf/run.sh` handles it, `tests/idvbench/run.sh` does not.
 - **`render/build.sh` does not apply new files in `patches/dxmt`.** It copies the base, whose DXMT was patched when the base was built. During development add changes the way `pipelines.patch` is added: a patch and headers in `scripts/identityv/render/`, applied in `build.sh` after `pipelines.patch`, which touches the same files. Move them to `patches/dxmt/0022` and up when they are done, for the general runtime.
 - **A Git worktree has no `build/`**, and the renderer build refuses a linked one. FEX can be built from a worktree with `BUILD_DIR` in the main checkout. Build DXMT in the main checkout.
-- **`scripts/test-finewine-runtime.sh` expects `build/llvm-mingw` and the Wine trees directly in `build/`**, which the Pro does not have. Build single tests by hand: `build/idv.DfKBtpQB/llvm-mingw/bin/x86_64-w64-mingw32-clang -O1 -o NAME.exe tests/runtime/NAME.c`.
+- **`scripts/test-finewine-runtime.sh` expects `build/llvm-mingw` and the Wine trees directly in `build/`**, which the Pro does not have. Build single tests by hand: `build/idv.ovKFXPb9/llvm-mingw/bin/x86_64-w64-mingw32-clang -O1 -o NAME.exe tests/runtime/NAME.c`.
 - **The built-in 120 Hz display caps the benchmark at 120** even without a limit. Judge by `--passes` and by frames over 8.33 ms, not by the average.
 - **The checks fix the hash of `finewine-sources.lock`.** This task needs no change there.
 
