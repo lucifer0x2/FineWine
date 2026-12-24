@@ -32,3 +32,4 @@ float4 textPS(Quad i) : SV_Target {
     float a = font.SampleLevel(clampS, lerp(source.xy, source.zw, i.uv), 0).r;
     return float4(color.rgb, color.a*a);
 }
+float4 alphaPS(Quad i) : SV_Target { return float4(font.SampleLevel(clampS, i.uv, 0).aaa, 1); }

@@ -74,6 +74,17 @@ Out propVS(float3 p : POSITION, float3 n : NORMAL, float3 t : TEXCOORD0) {
     o.extra = 0;
     return o;
 }
+// A thing that stands still, as most games draw it: nothing but matrices, the same for all its vertices.
+Out stillVS(float3 p : POSITION, float3 n : NORMAL, float3 t : TEXCOORD0) {
+    Out o;
+    float4 at = mul(world, float4(p,1));
+    o.n = normalize(mul((float3x3)world, n));
+    o.p = at.xyz;
+    o.clip = mul(viewProj, at);
+    o.uv = t.xy;
+    o.extra = 0;
+    return o;
+}
 
 float4 propPS(Out i, bool front : SV_IsFrontFace) : SV_Target {
     float3 n = normalize(i.n);

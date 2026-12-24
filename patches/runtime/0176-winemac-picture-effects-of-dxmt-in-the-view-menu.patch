@@ -1,0 +1,173 @@
+winemac: picture effects of DXMT in the View menu
+
+View > Picture Effects switches, while a game runs, what DXMT can add to the scene of a game that it
+knows (scripts/identityv/render, SceneSwitch.hpp): shadows of the characters (Control-Command-K), a camera
+that is read again right before a picture is shown (Control-Command-L), reflections, lamp light and light
+shafts, and how strong they are. DXMT and the menu tell each other everything they know, in the states of two
+notifications with the process id in their names, so that no choice is lost while the game does not draw.
+Only what DXMT can do is shown, and a program without such a scene has no such menu. SceneChoice.hpp there
+describes the bits.
+
+Test: tests/check-identityv-characters.py compares the order of the effects with DXMT's.
+
+diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
+index f7fcba8..ec93ff8 100644
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -147,6 +147,10 @@ enum {
+     /* FineWine: MetalFX upscaling of a picture smaller than its window. See cocoa_app.m. */
+     - (BOOL) isUpscalingWanted;
+     - (void) toggleUpscaling:(id)sender;
++    /* FineWine: what DXMT can add to the scene of a game. See cocoa_app.m. */
++    - (void) addSceneItems:(NSMenu*)menu;
++    - (void) toggleScene:(id)sender;
++    - (void) setSceneStrength:(id)sender;
+     - (void) updateFullscreenWindows;
+     /* FineWine: see applicationDidBecomeActive: in cocoa_app.m. */
+     - (void) finewineWindowMinimizedWhileInactive;
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index e554f06..24ca132 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -1229,6 +1229,7 @@ - (void) transformProcessToForeground:(BOOL)activateIfTransformed
+                                keyEquivalent:@"u"];
+             [item setKeyEquivalentModifierMask:NSEventModifierFlagControl | NSEventModifierFlagCommand];
+             [item setTarget:self];
++            [self addSceneItems:submenu];
+             item = [[[NSMenuItem alloc] init] autorelease];
+             [item setTitle:@"View"];
+             [item setSubmenu:submenu];
+@@ -1820,6 +1821,133 @@ - (void) toggleUpscaling:(id)sender
+             notify_set_state(token, [self isUpscalingWanted] ? 2 : 1);
+     }
+ 
++    /* FineWine: what DXMT can add to the scene of a game that it knows (SceneSwitch.hpp there),
++     * in the submenu View > Picture Effects. Only what it can do is shown, and without anything the
++     * submenu is not there. DXMT tells its state in that of the notification "finewine.scene.is.
++     * <process id>", the menu in that of "finewine.scene.<process id>", with the same bits: i for an
++     * effect that is there (DXMT only), 6 + i for one that is wanted, 7 bits from 12 + 7 * i for its
++     * strength in percent (127 for none), and from bit 54 the number of the menu's last choice, which
++     * DXMT gives back once it has heard it. The menu always sends everything, so nothing is lost when
++     * DXMT, which looks once a frame, sees only the last of several choices. */
++    static const struct { const char *title, *strength, *key; } sceneEffects[] =
++    {
++        {"Character Shadows", "Shadow Strength", "k"},  /* Control-Command-K */
++        {"Late Camera", NULL, "l"},                     /* Control-Command-L */
++        {"Reflections", "Reflection Strength", ""},
++        {"Lamp Light", "Lamp Strength", ""},
++        {"Light Shafts", "Haze", ""},
++    };
++    static int sceneToken = NOTIFY_TOKEN_INVALID, sceneChoiceToken = NOTIFY_TOKEN_INVALID;
++    static NSMenuItem *sceneMenu, *sceneItems[ARRAY_SIZE(sceneEffects)], *sceneStrengths[ARRAY_SIZE(sceneEffects)];
++
++    static uint64_t sceneSent;  /* the menu's last word */
++
++    /* What DXMT says, or what it has been told as long as it has not heard that yet. */
++    static uint64_t scene_state(void)
++    {
++        uint64_t state = 0;
++        if (sceneToken == NOTIFY_TOKEN_INVALID || notify_get_state(sceneToken, &state) != NOTIFY_STATUS_OK)
++            return 0;
++        if (sceneSent && state >> 54 != sceneSent >> 54) return sceneSent | (state & 63);
++        return state;
++    }
++
++    static void update_scene_items(void)
++    {
++        uint64_t state = scene_state();
++        BOOL any = FALSE;
++        int i;
++
++        for (i = 0; i < ARRAY_SIZE(sceneEffects); i++)
++        {
++            BOOL able = state >> i & 1;
++            int strength = state >> (12 + 7 * i) & 127;
++
++            any |= able;
++            [sceneItems[i] setHidden:!able];  /* its shortcut is off with it */
++            [sceneItems[i] setState:(state >> (6 + i) & 1) ? NSControlStateValueOn : NSControlStateValueOff];
++            if (!sceneStrengths[i]) continue;
++            [sceneStrengths[i] setHidden:!able];
++            [sceneStrengths[i] setTitle:[NSString stringWithFormat:@"%s: %d%%", sceneEffects[i].strength, strength]];
++            for (NSMenuItem* item in [[sceneStrengths[i] submenu] itemArray])
++                [item setState:([item tag] >> 8 & 127) == strength ? NSControlStateValueOn : NSControlStateValueOff];
++        }
++        [sceneMenu setHidden:!any];
++    }
++
++    static void choose_scene(uint64_t state)
++    {
++        char name[64];
++
++        if (sceneChoiceToken == NOTIFY_TOKEN_INVALID) return;
++        sceneSent = (state & ((1ull << 54) - 1) & ~63ull) | ((state >> 54) % 1023 + 1) << 54;
++        notify_set_state(sceneChoiceToken, sceneSent);
++        snprintf(name, sizeof(name), "finewine.scene.%d", getpid());
++        notify_post(name);
++        update_scene_items();
++    }
++
++    - (void) addSceneItems:(NSMenu*)menu
++    {
++        NSMenu* effects = [[[NSMenu alloc] initWithTitle:@"Picture Effects"] autorelease];
++        char name[64];
++        int i, strength;
++
++        [sceneMenu release];
++        sceneMenu = [[menu addItemWithTitle:@"Picture Effects" action:nil keyEquivalent:@""] retain];
++        [sceneMenu setSubmenu:effects];
++        for (i = 0; i < ARRAY_SIZE(sceneEffects); i++)
++        {
++            [sceneItems[i] release];
++            sceneItems[i] = [[effects addItemWithTitle:[NSString stringWithUTF8String:sceneEffects[i].title]
++                                                action:@selector(toggleScene:)
++                                         keyEquivalent:[NSString stringWithUTF8String:sceneEffects[i].key]] retain];
++            [sceneItems[i] setKeyEquivalentModifierMask:NSEventModifierFlagControl | NSEventModifierFlagCommand];
++            [sceneItems[i] setTag:i];
++            [sceneItems[i] setTarget:self];
++        }
++        [effects addItem:[NSMenuItem separatorItem]];
++        for (i = 0; i < ARRAY_SIZE(sceneEffects); i++)
++        {
++            NSMenu* strengths;
++
++            if (!sceneEffects[i].strength) continue;
++            strengths = [[[NSMenu alloc] initWithTitle:@""] autorelease];
++            for (strength = 10; strength <= 100; strength += 10)
++            {
++                NSMenuItem* item = [strengths addItemWithTitle:[NSString stringWithFormat:@"%d%%", strength]
++                                                        action:@selector(setSceneStrength:)
++                                                 keyEquivalent:@""];
++                [item setTag:strength << 8 | i];
++                [item setTarget:self];
++            }
++            [sceneStrengths[i] release];
++            sceneStrengths[i] = [[effects addItemWithTitle:@"" action:nil keyEquivalent:@""] retain];
++            [sceneStrengths[i] setSubmenu:strengths];
++        }
++        if (sceneToken == NOTIFY_TOKEN_INVALID)
++        {
++            snprintf(name, sizeof(name), "finewine.scene.is.%d", getpid());
++            if (notify_register_dispatch(name, &sceneToken, dispatch_get_main_queue(), ^(int token) { update_scene_items(); }) != NOTIFY_STATUS_OK)
++                sceneToken = NOTIFY_TOKEN_INVALID;
++            snprintf(name, sizeof(name), "finewine.scene.%d", getpid());
++            if (notify_register_check(name, &sceneChoiceToken) != NOTIFY_STATUS_OK)
++                sceneChoiceToken = NOTIFY_TOKEN_INVALID;
++        }
++        update_scene_items();
++    }
++
++    - (void) toggleScene:(id)sender
++    {
++        choose_scene(scene_state() ^ 1ull << (6 + [sender tag]));
++    }
++
++    - (void) setSceneStrength:(id)sender
++    {
++        int place = 12 + 7 * ([sender tag] & 255);
++        choose_scene((scene_state() & ~(127ull << place)) | (uint64_t)([sender tag] >> 8) << place);
++    }
++
+     - (BOOL) validateMenuItem:(NSMenuItem *)menuItem
+     {
+         SEL action = [menuItem action];

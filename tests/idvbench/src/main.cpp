@@ -11,7 +11,12 @@ struct App {
     Gpu gpu;
     Renderer *renderer = nullptr;
 
-    Moment at(double frame) { return Timeline::at(frame, renderer->world.decoder, renderer->world.decoderYaw); }
+    Moment at(double frame) {
+        auto m = Timeline::at(frame, renderer->world.decoder, renderer->world.decoderYaw);
+        for (int i = 0; i < 5; ++i) if (auto &p = options.place[i]; p.moved) m.dolls[i].position = {p.x, 0, p.z};
+        return m;
+    }
+    void extra(int frame) { renderer->hud.extra = Hud::Extra(frame >= options.extraFrom ? options.extra : 0); }
     void alive() { if (!viewer.pump()) fail("The window closed before the run finished"); }
 
     // Visit every shot so that pipelines and textures exist before timing. The
@@ -31,7 +36,7 @@ struct App {
     void view() {
         double last = milliseconds(), clock = 0;
         GpuTimer timer(gpu, false);
-        Pacer pacer(options.free, viewer.refresh);
+        Pacer pacer(Pace(options.pace), viewer.refresh);
         std::vector<double> intervals;
         for (int i = 0; viewer.pump(); ++i) {
             pacer.wait();
@@ -59,17 +64,52 @@ struct App {
         }
     }
 
+    // What happens to a game's window while it runs. `i` counts the frames of a run.
+    void trouble(int i) {
+        static HWND cover;
+        HWND w = viewer.window;
+        auto size = [&](int width, int height) {
+            RECT r{0, 0, width, height};
+            AdjustWindowRect(&r, DWORD(GetWindowLongA(w, GWL_STYLE)), FALSE);
+            SetWindowPos(w, nullptr, 0, 0, r.right-r.left, r.bottom-r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            alive();
+            gpu.resize(UINT(width), UINT(height));
+            printf("frame %d: %dx%d\n", i, width, height);
+        };
+        auto show = [&](int how, const char *what) { ShowWindow(w, how); printf("frame %d: %s\n", i, what); };
+        if (i == 60) size(1200, 753);
+        if (i >= 100 && i < 130) size(1200+8*(i-99), 753+5*(i-99)); // somebody drags the corner
+        if (i == 130) size(options.width, options.height);
+        if (i == 180) show(SW_SHOWMINNOACTIVE, "minimised");
+        if (i == 240) show(SW_SHOWNOACTIVATE, "restored");
+        if (i == 300) show(SW_HIDE, "hidden");
+        if (i == 340) show(SW_SHOWNOACTIVATE, "shown");
+        if (i == 400) {
+            RECT r;
+            GetWindowRect(w, &r);
+            cover = CreateWindowExA(WS_EX_NOACTIVATE | WS_EX_TOPMOST, "STATIC", "cover", WS_POPUP, r.left-20, r.top-20, r.right-r.left+40, r.bottom-r.top+40, nullptr, nullptr, nullptr, nullptr);
+            ShowWindow(cover, SW_SHOWNOACTIVATE);
+            printf("frame %d: covered\n", i);
+        }
+        if (i == 520) gpu.renew(), printf("frame %d: another swap chain\n", i);
+        if (i == 460) DestroyWindow(cover), printf("frame %d: uncovered\n", i);
+    }
+
     void bench() {
         GpuTimer timer(gpu, options.passes);
         std::vector<FrameSample> samples;
-        Pacer pacer(options.free, viewer.refresh);
+        Pacer pacer(Pace(options.pace), viewer.refresh);
+        if (options.mouse) viewer.hand.begin(viewer.window, Hand::Way(options.mouse), (options.runs*(Timeline::count+30)+90)/60.);
         for (int run = 0; run < options.runs; ++run) {
             double last = 0;
             for (int i = -30; i < Timeline::count; ++i) { // lead-in settles pacing
                 alive();
+                if (options.trouble) trouble(i);
+                extra(i);
                 pacer.wait();
                 double start = milliseconds();
                 auto m = at(i < 0 ? 0 : i);
+                viewer.hand.apply(m, run*Timeline::count + i);
                 timer.begin(i < 0 ? -1 : run*Timeline::count + i);
                 renderer->render(m, options.hud, &timer);
                 timer.end();
@@ -90,18 +130,49 @@ struct App {
     }
 
     void capture() {
-        for (int i = 0; i < 3; ++i) {
+        extra(options.extraFrom);
+        Pacer pacer(Pace::Sixty, viewer.refresh);
+        for (int i = options.lead ? options.lead : 3; i > 0; --i) {
             alive();
-            renderer->render(at(options.frame), options.hud, nullptr);
-            gpu.present(0);
+            if (options.lead) pacer.wait();
+            renderer->render(at(options.lead ? options.frame-i : options.frame), options.hud, nullptr);
+            gpu.present(options.lead ? pacer.sync() : 0);
         }
         renderer->render(at(options.frame), options.hud, nullptr);
         saveBitmap(gpu, gpu.back, "frame.bmp");
+        saveFloats(gpu, gpu.back, "frame.rgba"); // with its alpha, which a picture for people does not have
         renderer->post.linearDepth(renderer->depth());
         saveFloats(gpu, renderer->post.depthCopy, "depth.f32");
         gpu.present(0);
         printf("Captured frame %g: %ux%u color, %ux%u linear depth\n", options.frame, gpu.back.w, gpu.back.h,
                renderer->sceneWidth, renderer->sceneHeight);
+    }
+
+    // The last frames as in a running client, then nothing new for a while.
+    void hold() {
+        Pacer pacer(Pace(options.pace), viewer.refresh);
+        const int end = int(options.frame);
+        for (int i = std::min(options.from, end); i < end; ++i) {
+            alive();
+            pacer.wait();
+            extra(i);
+            renderer->render(at(i), options.hud, nullptr);
+            gpu.present(pacer.sync());
+        }
+        const Moment interfaceOf = at(options.hudAt >= 0 ? options.hudAt : options.frame);
+        renderer->interfaceOf = &interfaceOf;
+        alive();
+        pacer.wait();
+        extra(end);
+        renderer->render(at(options.last >= 0 ? options.last : options.frame), options.hud, nullptr);
+        renderer->interfaceOf = nullptr;
+        gpu.present(pacer.sync());
+        for (double start = milliseconds(); milliseconds()-start < 1500; Sleep(10)) alive();
+        saveBitmap(gpu, gpu.back, "frame.bmp");
+        saveFloats(gpu, gpu.back, "frame.rgba"); // with its alpha, which a picture for people does not have
+        renderer->post.linearDepth(renderer->depth());
+        saveFloats(gpu, renderer->post.depthCopy, "depth.f32");
+        printf("Rested on frame %g\n", options.last >= 0 ? options.last : options.frame);
     }
 };
 
@@ -109,19 +180,27 @@ int main(int argc, char **argv) {
     setbuf(stdout, nullptr);
     static App app;
     app.options = parseOptions(argc, argv);
+    if (app.options.mode == Options::HandProcess) return Hand::drive(app.options.start, app.options.seconds);
     app.viewer.hud = app.options.hud;
-    app.viewer.open(app.options.width, app.options.height, app.options.monitor, app.options.mode == Options::View);
+    app.viewer.open(app.options.width, app.options.height, app.options.monitor, app.options.mode == Options::View, app.options.whole);
+    app.gpu.readable = app.options.extra == Hud::View;
     app.gpu.open(app.viewer.window, UINT(app.options.width), UINT(app.options.height));
     double start = milliseconds();
     static Renderer renderer(app.gpu, app.options.full);
     app.renderer = &renderer;
+    renderer.figures = app.options.figures;
+    renderer.figureShadows = app.options.figureShadows;
+    renderer.without = app.options.without;
+    renderer.plain = app.options.plain;
     printf("Adapter: %s, feature level %x\nScene %ux%u, back buffer %ux%u, clod %u triangles, setup %.0f ms\n",
            app.gpu.adapter.c_str(), unsigned(app.gpu.level), renderer.sceneWidth, renderer.sceneHeight,
            app.gpu.back.w, app.gpu.back.h, renderer.clod.triangles, milliseconds()-start);
     app.warm(48);
     if (app.options.mode == Options::View) app.view();
     else if (app.options.mode == Options::Bench) app.bench();
+    else if (app.options.mode == Options::Hold) app.hold();
     else app.capture();
+    printf("Device held by %lu references\n", app.gpu.close());
     puts("idvbench OK");
     return 0;
 }

@@ -1,0 +1,1058 @@
+d3d11, dxmt, airconv, winemetal: what DXMT knows about the scene of a game (FineWine)
+
+The base of the features for the scene of a game (shadows of characters, late camera, reflections, lamps, shafts). A
+feature is on only if it is there, works on this machine and is asked for, by DXMT_IDV_CONTROL or in the View menu of the
+game window. With all of them off the picture is that of a build without this patch, and nothing of them runs on the GPU.
+Three things stay, because without them no switch would work in a running game: a look at the menu's state once a frame,
+a look at the code of each new vertex shader, and the thread that reads the settings file every second, if there is a
+name for one. Writes into buffers are counted too, and the pipelines of captured draws stay until the device goes.
+
+- Draws into the scene whose shader reads bones are run a second time with a variant of the vertex shader that writes
+  the clip positions into a buffer (SM50_SHADER_CAPTURE_POSITION). The game's own draw stays as it is. A draw that is
+  transparent, cut, writes no color, is tested against a stencil or writes anything else is left out.
+- The scene step of ssao.patch runs also without the launcher's effects, draws the captured characters over the depth
+  that was found, and hands out SceneFacts (SceneFacts.hpp), also to the presenter.
+- The camera of camera.patch is found for these features too, from the draws into the depth that the last composite has
+  read and no others. SceneEpoch.hpp says when it has to be searched anew.
+
+Tests: tests/check-identityv-characters.py, tests/check-identityv-shaders.py, tests/runtime/d3d11-characters.c, and
+tests/idvbench with DXMT_IDV_SCENE_SHOW.
+
+diff --git a/src/airconv/airconv_public.h b/src/airconv/airconv_public.h
+index 72451e8..9dd249b 100644
+--- a/src/airconv/airconv_public.h
++++ b/src/airconv/airconv_public.h
+@@ -212,4 +212,5 @@ enum SM50_SHADER_COMPILATION_ARGUMENT_TYPE {
+   SM50_SHADER_ROOT_SIGNATURE = 8,
+   SM50_SHADER_ROOT_SIGNATURE2 = 9,
++  SM50_SHADER_CAPTURE_POSITION = 10,
+   SM50_SHADER_ARGUMENT_TYPE_MAX = 0xffffffff,
+ };
+@@ -313,4 +314,12 @@ struct SM50_SHADER_PSO_TESSELLATOR_DATA {
+ };
+ 
++/* FineWine: the vertex shader writes SV_Position into a buffer and nothing is rasterized. The buffer table at
++ * SM50_BINDING_INDEX_STREAM_OUTPUT0 holds the address of a float4 that takes what lies out of range, with the places for
++ * the vertices behind it, instance by instance, then the smallest index and the number of vertices of an instance. */
++struct SM50_SHADER_CAPTURE_POSITION_DATA {
++  void *next;
++  enum SM50_SHADER_COMPILATION_ARGUMENT_TYPE type;
++};
++
+ struct SM50_SHADER_ROOT_SIGNATURE_DATA {
+   void *next;
+diff --git a/src/airconv/dxbc_converter.cpp b/src/airconv/dxbc_converter.cpp
+index ce009f9..0797629 100644
+--- a/src/airconv/dxbc_converter.cpp
++++ b/src/airconv/dxbc_converter.cpp
+@@ -584,4 +584,7 @@ llvm::Error convert_dxbc_vertex_shader(
+        gs_passthrough->RasterizationDisabled) ||
+       (vertex_so != nullptr);
++  SM50_SHADER_CAPTURE_POSITION_DATA *capture = nullptr; // FineWine
++  if (args_get_data<SM50_SHADER_CAPTURE_POSITION, SM50_SHADER_CAPTURE_POSITION_DATA>(pArgs, &capture))
++    rasterization_disabled = true;
+   SM50_SHADER_METAL_VERSION metal_version = SM50_SHADER_METAL_310;
+   SM50_SHADER_FLAG shader_flags = {};
+@@ -616,4 +619,29 @@ llvm::Error convert_dxbc_vertex_shader(
+     }
+   }
++  if (capture) {
++    auto &outputs = pShaderInternal->output_signature;
++    auto position = std::find_if(outputs.begin(), outputs.end(), [](auto &out) { return out.semanticName() == "sv_position"; });
++    if (position == outputs.end())
++      return llvm::make_error<UnsupportedFeature>("Captured vertex shader has no position");
++    if (pShaderInternal->clip_distance_scalars.size()) // What follows writes them into a result, and there is none.
++      return llvm::make_error<UnsupportedFeature>("Captured vertex shader has clip distances");
++    uint32_t args[] = {
++      func_signature.DefineInput(air::InputBaseVertex{}), func_signature.DefineInput(air::InputVertexID{}),
++      func_signature.DefineInput(air::InputBaseInstance{}), func_signature.DefineInput(air::InputInstanceID{}),
++      func_signature.DefineInput(air::ArgumentBindingBuffer{
++        .buffer_size = {},
++        .location_index = SM50_BINDING_INDEX_STREAM_OUTPUT0,
++        .array_size = 0,
++        .memory_access = air::MemoryAccess::read,
++        .address_space = air::AddressSpace::constant,
++        .type = air::MSLUint{},
++        .arg_name = "captured_positions",
++        .raster_order_group = {}
++      })
++    };
++    epilogue.Add([=, reg = position->reg()](llvm::Value *value, IOHelper &io) -> llvm::Expected<llvm::Value *> {
++      return io.PopulateOutputCapture(value, reg, args[0], args[1], args[2], args[3], args[4]);
++    });
++  }
+   if (vertex_so) {
+     auto bv = func_signature.DefineInput(air::InputBaseVertex{});
+diff --git a/src/airconv/nt/dxbc_io_helper.cpp b/src/airconv/nt/dxbc_io_helper.cpp
+index 624cba4..bd0a886 100644
+--- a/src/airconv/nt/dxbc_io_helper.cpp
++++ b/src/airconv/nt/dxbc_io_helper.cpp
+@@ -403,4 +403,31 @@ IOHelper::PopulateOutputStreamOutput(
+ }
+ 
++llvm::Value *
++IOHelper::PopulateOutputCapture(
++    llvm::Value *StructRet, uint32_t from_reg, uint32_t base_vertex, uint32_t vertex_id, uint32_t base_instance,
++    uint32_t instance_id, uint32_t table
++) {
++  auto entry_type = types._dxmt_stream_output_buffer_entry;
++  auto entry = ir.CreateLoad(
++      entry_type,
++      ir.CreateBitCast(function->getArg(table), entry_type->getPointerTo((uint32_t)air::AddressSpace::constant))
++  );
++  auto range = ir.CreatePtrToInt(ir.CreateExtractValue(entry, {1}), ir.getInt64Ty());
++  auto first = ir.CreateTrunc(range, types._int);
++  auto count = ir.CreateTrunc(ir.CreateLShr(range, 32), types._int);
++  auto vertex = ir.CreateSub(ir.CreateSub(function->getArg(vertex_id), function->getArg(base_vertex)), first);
++  auto instance = ir.CreateSub(function->getArg(instance_id), function->getArg(base_instance));
++  auto place = ir.CreateAdd(ir.CreateAdd(vertex, ir.CreateMul(instance, count)), air.getInt(1));
++  auto index = ir.CreateSelect(ir.CreateICmpULT(vertex, count), place, air.getInt(0));
++  auto positions = ir.CreateBitCast(
++      ir.CreateExtractValue(entry, {0}), types._float4->getPointerTo((uint32_t)air::AddressSpace::device)
++  );
++  ir.CreateAlignedStore(
++      LoadFromArrayAt(io.output.ptr_float4, air.getInt(from_reg)),
++      ir.CreateGEP(types._float4, positions, {ir.CreateZExt(index, ir.getInt64Ty())}), llvm::Align(16), true
++  );
++  return StructRet;
++}
++
+ void
+ IOHelper::PopulateMeshOutputRenderTargetArrayIndex(uint32_t from_reg, uint32_t mask, llvm::Value *primitive_id) {
+diff --git a/src/airconv/nt/dxbc_io_helper.hpp b/src/airconv/nt/dxbc_io_helper.hpp
+index deeb400..5405ba7 100644
+--- a/src/airconv/nt/dxbc_io_helper.hpp
++++ b/src/airconv/nt/dxbc_io_helper.hpp
+@@ -72,4 +72,10 @@ public:
+   );
+ 
++  // FineWine: see SM50_SHADER_CAPTURE_POSITION_DATA.
++  llvm::Value *PopulateOutputCapture(
++      llvm::Value *StructRet, uint32_t FromRegister, uint32_t BaseVertex, uint32_t VertexID, uint32_t BaseInstance,
++      uint32_t InstanceID, uint32_t Table
++  );
++
+   void PopulateMeshOutputRenderTargetArrayIndex(uint32_t FromRegister, uint32_t Mask, llvm::Value *PrimitiveId);
+ 
+diff --git a/src/d3d11/DepthTrace.hpp b/src/d3d11/DepthTrace.hpp
+index 5dab218..c9ad028 100644
+--- a/src/d3d11/DepthTrace.hpp
++++ b/src/d3d11/DepthTrace.hpp
+@@ -15,4 +15,8 @@
+ #include "CameraTrace.hpp"
+ #endif
++#include "SceneSwitch.hpp"
++#include "CharacterWatch.hpp"
++#include "SceneEpoch.hpp"
++#include "SceneCost.hpp"
+ 
+ namespace dxmt {
+@@ -79,4 +83,11 @@ public:
+   const bool enabled = flow || (env::getEnvVar("DXMT_IDV_DEPTH") == "v1" &&
+                                 env::getEnvVar("IDV_NATIVE_RENDER") == "v1");
++  SceneMoment moment() {
++    SceneMoment out{scene.now, frame, std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), composed, epoch.number()};
++    if (!scene.now.characters()) return out;
++    SceneCost::Timer timer(SceneCost::Game);
++    characters.finish(out, std::exchange(other, false));
++    return out;
++  }
+   void bind() { ++binds; }
+   void deferred() { ++lists; }
+@@ -136,6 +147,13 @@ public:
+     }
+     append(e, true);
++    // Nothing is captured in a frame that has no match any more, nor while there was none in the last ones.
++    inScene = scene.now.characters() && !staged && !lists && !dropped && previousBuffer && unmatched < 3 && e.write && e.format == 45 && e.samples == 1 &&
++        full(e, e.width, e.height) && camera.shows(e.depth);
++    drawn = e.depth;
+ #if __has_include("CameraTrace.hpp")
+-    if (e.write && e.format == 45 && camera.on()) camera.draw(e.depth, e.width, e.height, state.ShaderStages[PipelineStage::Vertex]);
++    if (e.write && e.format == 45 && camera.on()) {
++      SceneCost::Timer timer(SceneCost::Camera);
++      camera.draw(e.depth, e.width, e.height, state.ShaderStages[PipelineStage::Vertex]);
++    }
+ #endif
+   }
+@@ -148,8 +166,28 @@ public:
+   CameraTrace camera;
+ #endif
++  SceneSwitches scene;
++  CharacterWatch characters;
++  bool staged = false, inScene = false; // The scene of this frame has been handed over. The last draw was a part of it.
++  uint64_t drawn = 0, composed = 0;     // The depth of the last draw, and the one that the composite reads.
++  SceneEpoch epoch;                     // Tells everybody when a history ends.
++  bool other = false;                   // It has said so, and the characters have not heard it yet.
++  unsigned unmatched = 0;               // Frames since the last scene.
+   void reset() {
+ #if __has_include("CameraTrace.hpp")
+     if (camera.on()) camera.next();
+ #endif
++    if (contact && flow) {
++      const bool before = scene.now.characters();
++      if (before) {
++        SceneCost::Timer timer(SceneCost::Game);
++        characters.next(staged);
++      }
++      scene.next();
++      camera.scene = scene.now.characters();
++      if (before && !camera.scene) characters.rest(), epoch.tear();
++      if (before && !camera.on()) camera.rest();
++      unmatched = staged ? 0 : unmatched+1;
++    }
++    staged = inScene = false;
+     applied = 0;
+ #if __has_include("SsaoMatch.hpp") && __has_include("MatchLog.hpp")
+diff --git a/src/d3d11/SsaoMatch.hpp b/src/d3d11/SsaoMatch.hpp
+index f4c0724..4d77262 100644
+--- a/src/d3d11/SsaoMatch.hpp
++++ b/src/d3d11/SsaoMatch.hpp
+@@ -112,10 +112,11 @@ public:
+   template<class Device, class State, class Stage, class Submit>
+   void afterDraw(Device &device, State &state, Stage &ps, bool scissor, Submit submit) {
+-    if (!contact || !flow || applied || lists || dropped || !used || !previousBuffer) return;
++    if (!contact || !flow || applied || staged || lists || dropped || !used || !previousBuffer) return;
+     auto &draw = groups[used-1].event;
+     if (draw.color != previousBuffer || !draw.reads[0]) return;
+     auto request = controls.contactRequest();
+ #if __has_include("CameraTrace.hpp")
+-    if (!request && !camera.waiting()) return;
++    const bool wanted = scene.now.characters();
++    if (!request && !wanted && !camera.waiting()) return;
+ #else
+     if (!request) return;
+@@ -141,11 +142,20 @@ public:
+       if (desc.Format != DXGI_FORMAT_R24_UNORM_X8_TYPELESS) return void(miss(IDV_MISS(View)));
+ #if __has_include("CameraTrace.hpp")
+-      if (camera.on()) camera.match(z, entry.SRV->texture(), device.queue().CoherentSeqId());
+-      if (!request) return;
++      if (camera.on()) {
++        SceneCost::Timer timer(SceneCost::Camera);
++        const uint64_t done = device.queue().CoherentSeqId(); // Read first: whatever failed up to there is known then.
++        // Only for the features for the scene. A package alone gets the camera as ever.
++        if (wanted) other |= epoch.begin(frame, z, std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), device.queue().scene->failed.load(std::memory_order_acquire));
++        camera.match(z, entry.SRV->texture(), done, epoch.number());
++        if (wanted) epoch.look(camera.view());
++      }
++      if (!request && !wanted) return;
+ #endif
+-      auto pso = pipeline(device, rt->pixelFormat(), (request >> 24) == 4 && !(request & (1u << 23)));
+-      if (!pso) return void(miss(IDV_MISS(Format)));
++      WMT::RenderPipelineState pso{};
++      if (request && !(pso = pipeline(device, rt->pixelFormat(), (request >> 24) == 4 && !(request & (1u << 23))))) return void(miss(IDV_MISS(Format)));
++      composed = z;
+       submit(rt->texture(), rt->viewId(), entry.SRV->texture(), pso, request);
+       applied = request;
++      staged = wanted;
+       return;
+     }
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index f56a584..4dc7e9d 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -1246,5 +1246,5 @@ public:
+           return;
+         }
+-        if (device->depthTrace.camera.on() && (desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) && GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
++        if (GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE && device->depthTrace.camera.on() && (desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER))
+           device->depthTrace.camera.patch(dynamic, buffer_len, copy_offset, pSrcData, copy_len);
+       }
+@@ -1305,4 +1305,57 @@ public:
+ #pragma region DrawCall
+ 
++  // FineWine: the capture of characters builds no pipelines of its own while the game waits for one.
++  template<class Pipeline>
++  void NoteWait(Pipeline *pipeline) {
++    if (GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE && device->depthTrace.scene.now.characters() && !pipeline->GetIsDone()) device->depthTrace.characters.wait();
++  }
++
++  // FineWine: the pipeline that runs the vertex shader of the last draw for its positions. Null if there is none yet, and
++  // it is no time to build one.
++  MTLCompiledGraphicsPipeline *CapturePipeline() {
++    auto &om = state_.OutputMerger;
++    auto &characters = device->depthTrace.characters;
++    uint64_t key = character::mix(uint64_t(GetManagedShader<PipelineStage::Vertex>()), state_.InputAssembler.InputLayout ? uint64_t(state_.InputAssembler.InputLayout->GetManagedInputLayout()) : 0);
++    for (unsigned i = 0; i < om.NumRTVs; i++) key = character::mix(key, om.RTVs[i] ? uint64_t(om.RTVs[i]->pixelFormat()) : 0);
++    key = character::mix(key, uint64_t(om.DSV->pixelFormat()) << 32 | EffectiveSampleCount() << 8 | om.NumRTVs);
++    auto &known = characters.pipeline(key);
++    if (!known && characters.mayBuild()) {
++      MTL_GRAPHICS_PIPELINE_DESC desc;
++      InitializeGraphicsPipelineDesc<false>(desc);
++      desc.PixelShader = nullptr;
++      desc.BlendState = default_blend_state;
++      desc.RasterizationEnabled = false;
++      desc.Capture = true;
++      MTLCompiledGraphicsPipeline *made = nullptr;
++      device->CreateGraphicsPipeline(&desc, &made);
++      known = made;
++    }
++    return static_cast<MTLCompiledGraphicsPipeline *>(known);
++  }
++
++  // FineWine: runs the vertex shader of the last draw once more, for the positions of a character, see SceneLayer.hpp.
++  // Nothing is drawn, and nobody waits for the pipeline: until it is there the draw is left out.
++  void CaptureCharacter(character::Draw &&draw) {
++    if (GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return; // What follows belongs to the thread of that one.
++    auto &trace = device->depthTrace;
++    if (!trace.inScene || cmdbuf_state != CommandBufferState::RenderPipelineReady) return;
++    if (state_.ShaderStages[PipelineStage::Geometry].Shader || state_.StreamOutput.Targets.any_bound()) return;
++    SceneCost::Timer timer(SceneCost::Game);
++    draw.depth = trace.drawn;
++    if (draw.indexBytes) draw.indexBytes = state_.InputAssembler.IndexBufferFormat == DXGI_FORMAT_R32_UINT ? 4 : 2;
++    IMTLD3D11RasterizerState *raster = state_.Rasterizer.RasterizerState ? state_.Rasterizer.RasterizerState : default_rasterizer_state;
++    if (!trace.characters.look(state_, raster, default_blend_state, default_depth_stencil_state, trace.scene.now.scenery(), draw)) return;
++    if (!trace.characters.draw(state_, trace.camera, draw)) return;
++    auto pipeline = CapturePipeline();
++    if (!pipeline) return;
++    draw.table = PreAllocateArgumentBuffer(16, 32);
++    EmitOP([pipeline, draw = std::move(draw), offset = state_.InputAssembler.IndexBufferOffset](ArgumentEncodingContext &enc) {
++      if (!pipeline->GetIsDone()) return;
++      MTL_COMPILED_GRAPHICS_PIPELINE ready{};
++      pipeline->GetPipeline(&ready);
++      if (ready.PipelineState) enc.capture(ready.PipelineState, draw, offset);
++    });
++  }
++
+   void ApplyIdvContact() {
+     if (!device->depthTrace.contact || GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
+@@ -1312,6 +1365,6 @@ public:
+       rs->IsScissorEnabled(), [&](auto color, auto view, auto depth, auto pipeline, auto request) {
+         InvalidateCurrentPass(true);
+-        EmitOP([color, view, depth, pipeline, request, camera = device->depthTrace.camera.view()](ArgumentEncodingContext &ctx) mutable {
+-          ctx.ssao(color, view, depth, pipeline, request, camera);
++        EmitOP([color, view, depth, pipeline, request, camera = device->depthTrace.camera.view(), moment = device->depthTrace.moment()](ArgumentEncodingContext &ctx) mutable {
++          ctx.ssao(color, view, depth, pipeline, request, camera, moment);
+         });
+       });
+@@ -1357,4 +1410,5 @@ public:
+       cmd.instance_count = 1;
+     });
++    CaptureCharacter({.count = VertexCount, .first = StartVertexLocation});
+     ApplyIdvContact();
+   }
+@@ -1400,4 +1454,5 @@ public:
+       cmd.instance_count = 1;
+     });
++    CaptureCharacter({.count = IndexCount, .first = StartIndexLocation, .base = BaseVertexLocation, .indexBytes = 1});
+     ApplyIdvContact();
+   }
+@@ -1438,4 +1493,5 @@ public:
+       cmd.base_instance = StartInstanceLocation;
+     });
++    CaptureCharacter({.count = VertexCountPerInstance, .first = StartVertexLocation, .instances = InstanceCount, .firstInstance = StartInstanceLocation});
+     ApplyIdvContact();
+   }
+@@ -1490,4 +1546,5 @@ public:
+       cmd.instance_count = InstanceCount;
+     });
++    CaptureCharacter({.count = IndexCountPerInstance, .first = StartIndexLocation, .instances = InstanceCount, .firstInstance = StartInstanceLocation, .base = BaseVertexLocation, .indexBytes = 1});
+     ApplyIdvContact();
+   }
+@@ -4894,4 +4951,5 @@ public:
+       return DrawCallStatus::Invalid;
+     }
++    NoteWait(pipeline);
+ 
+     EmitST([pso = std::move(pipeline)](ArgumentEncodingContext &enc) {
+@@ -4945,4 +5003,5 @@ public:
+     InitializeGraphicsPipelineDesc<IndexedDraw>(pipelineDesc);
+     device->CreateGeometryPipeline(&pipelineDesc, &pipeline);
++    NoteWait(pipeline);
+     EmitST([pso = std::move(pipeline)](ArgumentEncodingContext& enc) {
+       auto render_encoder = enc.currentRenderEncoder();
+@@ -5005,4 +5064,5 @@ public:
+ 
+     device->CreateGraphicsPipeline(&pipelineDesc, &pipeline);
++    NoteWait(pipeline);
+     EmitST([pso = std::move(pipeline)](ArgumentEncodingContext& enc) {
+       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
+@@ -5159,4 +5219,5 @@ public:
+     MTL_COMPUTE_PIPELINE_DESC desc{CS};
+     device->CreateComputePipeline(&desc, &pipeline);
++    NoteWait(pipeline);
+ 
+     EmitST([pso = std::move(pipeline),
+diff --git a/src/d3d11/d3d11_pipeline.cpp b/src/d3d11/d3d11_pipeline.cpp
+index 97c0d6f..8867395 100644
+--- a/src/d3d11/d3d11_pipeline.cpp
++++ b/src/d3d11/d3d11_pipeline.cpp
+@@ -27,5 +27,7 @@ public:
+     }
+ 
+-    if (pDesc->SOLayout) {
++    if (pDesc->Capture) {
++      VertexShader = pDesc->VertexShader->get_shader(ShaderVariantVertexCapture{pDesc->InputLayout});
++    } else if (pDesc->SOLayout) {
+       VertexShader =
+           pDesc->VertexShader->get_shader(ShaderVariantVertexStreamOutput{
+@@ -65,4 +67,8 @@ public:
+       return PixelShader;
+     }
++    if (!vs.Function) { // FineWine: it did not compile, and Metal ends the process if it is asked for a pipeline without one.
++      ERR("Failed to create PSO: no vertex function");
++      return this;
++    }
+ 
+     WMTRenderPipelineInfo info;
+diff --git a/src/d3d11/d3d11_pipeline.hpp b/src/d3d11/d3d11_pipeline.hpp
+index 674b920..7bc93d3 100644
+--- a/src/d3d11/d3d11_pipeline.hpp
++++ b/src/d3d11/d3d11_pipeline.hpp
+@@ -27,4 +27,5 @@ struct MTL_GRAPHICS_PIPELINE_DESC {
+   uint32_t SampleMask;
+   uint32_t GSPassthrough;
++  bool Capture = false; // FineWine: a pipeline for SM50_SHADER_CAPTURE_POSITION_DATA.
+ };
+ 
+@@ -58,4 +59,5 @@ template <> struct hash<MTL_GRAPHICS_PIPELINE_DESC> {
+     state.add((size_t)v.InputLayout);
+     state.add((size_t)v.SOLayout);
++    state.add((size_t)v.Capture);
+     /* don't add blend */
+     // state.add((size_t)v.BlendState);
+@@ -128,4 +130,5 @@ template <> struct equal_to<MTL_GRAPHICS_PIPELINE_DESC> {
+            (x.GeometryShader == y.GeometryShader) &&
+            (x.InputLayout == y.InputLayout) &&
++           (x.Capture == y.Capture) &&
+            (x.SOLayout == y.SOLayout) && // FineWine: the vertex shader writes the buffer by it. One object for each layout.
+            (x.DepthStencilFormat == y.DepthStencilFormat) &&
+diff --git a/src/d3d11/d3d11_pipeline_cache.cpp b/src/d3d11/d3d11_pipeline_cache.cpp
+index 88615c0..a077e71 100644
+--- a/src/d3d11/d3d11_pipeline_cache.cpp
++++ b/src/d3d11/d3d11_pipeline_cache.cpp
+@@ -1,2 +1,3 @@
++#include "DXBCParser/DXBCUtils.h"
+ #include "d3d11_pipeline_cache.hpp"
+ #include "airconv_public.h"
+@@ -223,4 +224,20 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+   task_scheduler<ThreadpoolWork *> scheduler_;
+ 
++  // FineWine: what the names and the bindings of a vertex shader say about bones, see CharacterShader.hpp.
++  static void DescribeSignatures(character::ShaderFacts &facts, const void *pBytecode, const MTL_SHADER_REFLECTION &reflection) {
++    using namespace microsoft;
++    CSignatureParser in;
++    CSignatureParser5 out; // As airconv does it.
++    const D3D11_SIGNATURE_PARAMETER *p;
++    facts.writes = reflection.UAVSlotMask;
++    facts.fetches = reflection.SRVSlotMaskLo || reflection.SRVSlotMaskHi;
++    if (FAILED(DXBCGetInputSignature(pBytecode, &in)) || FAILED(DXBCGetOutputSignature(pBytecode, &out))) {
++      facts.vertex = false;
++      return;
++    }
++    for (UINT i = 0, n = in.GetParameters(&p); i < n; ++i) facts.input(p[i].SemanticName, p[i].SemanticIndex, p[i].Register, p[i].AlwaysReads_Mask);
++    for (UINT i = 0, n = out.NumStreams() ? out.Signature(0)->GetParameters(&p) : 0; i < n; ++i) facts.output(p[i].SystemValue, p[i].Register);
++  }
++
+   CachedSM50Shader *CreateShader(const void *pBytecode,
+                                  uint32_t BytecodeLength) {
+@@ -242,4 +259,8 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+     }
+     auto shader = std::make_unique<CachedSM50Shader>(this, sm50, sha1, reflection);
++    if (device->depthTrace.contact && device->depthTrace.flow && !SceneSwitches::locked()) {
++      shader->facts = character::facts(pBytecode, BytecodeLength);
++      if (shader->facts.vertex) DescribeSignatures(shader->facts, pBytecode, reflection);
++    }
+     {
+       std::unique_lock<std::shared_mutex> lock(mutex_shares);
+diff --git a/src/d3d11/d3d11_resource.hpp b/src/d3d11/d3d11_resource.hpp
+index 0697faf..56bbe12 100644
+--- a/src/d3d11/d3d11_resource.hpp
++++ b/src/d3d11/d3d11_resource.hpp
+@@ -141,4 +141,7 @@ struct D3D11ResourceCommon : ID3D11Resource {
+   Rc<Texture> texture_{};
+   uint32_t bind_flags_{};
++  // FineWine: never used again, unlike the address of this object.
++  static inline std::atomic<uint64_t> serials{0};
++  const uint64_t serial = ++serials;
+   Rc<KeyedMutex> keyed_mutex_{};
+ 
+diff --git a/src/d3d11/d3d11_shader.cpp b/src/d3d11/d3d11_shader.cpp
+index 1597ee9..a197358 100644
+--- a/src/d3d11/d3d11_shader.cpp
++++ b/src/d3d11/d3d11_shader.cpp
+@@ -371,4 +371,36 @@ CreateVariantShader(MTLD3D11Device *pDevice, ManagedShader shader,
+ };
+ 
++template <>
++std::unique_ptr<CompiledShader>
++CreateVariantShader(MTLD3D11Device *pDevice, ManagedShader shader,
++                    ShaderVariantVertexCapture variant) {
++  Sha1HashState h;
++  h.update(getGlobalShaderFlag());
++  h.update(uint32_t(SM50_SHADER_CAPTURE_POSITION));
++  if (variant.input_layout_handle)
++    h.update(variant.input_layout_handle->sha1());
++  auto variant_digest = h.final();
++  std::string func_name = "vscp_" + shader->sha1().string().substr(0, 8) + "_" + variant_digest.string();
++  auto proc = [=](const char *func_name, SM50_SHADER_COMMON_DATA *common) -> sm50_bitcode_t  {
++    SM50_SHADER_IA_INPUT_LAYOUT_DATA layout{common, SM50_SHADER_IA_INPUT_LAYOUT};
++    SM50_SHADER_CAPTURE_POSITION_DATA capture{common, SM50_SHADER_CAPTURE_POSITION};
++    if (variant.input_layout_handle) {
++      capture.next = &layout;
++      layout.slot_mask = variant.input_layout_handle->input_slot_mask();
++      layout.num_elements = variant.input_layout_handle->input_layout_element((MTL_SHADER_INPUT_LAYOUT_ELEMENT_DESC **)&layout.elements);
++    }
++    sm50_bitcode_t compile_result = nullptr;
++    sm50_error_t sm50_err = nullptr;
++    if (SM50Compile(shader->handle(), (SM50_SHADER_COMPILATION_ARGUMENT_DATA *)&capture, func_name, &compile_result, &sm50_err)) {
++      ERR("Failed to compile shader: ", SM50GetErrorMessageString(sm50_err));
++      SM50FreeError(sm50_err);
++      return nullptr;
++    }
++    return compile_result;
++  };
++  return std::make_unique<GeneralShaderCompileTask<decltype(proc)>>(
++      pDevice, shader, std::move(proc), func_name, variant_digest);
++}
++
+ template <>
+ std::unique_ptr<CompiledShader>
+diff --git a/src/d3d11/d3d11_shader.hpp b/src/d3d11/d3d11_shader.hpp
+index fd31bd9..eba9b2c 100644
+--- a/src/d3d11/d3d11_shader.hpp
++++ b/src/d3d11/d3d11_shader.hpp
+@@ -8,4 +8,5 @@
+ #include "sha1/sha1_util.hpp"
+ #include "log/log.hpp"
++#include "CharacterReader.hpp"
+ #include <variant>
+ 
+@@ -180,9 +181,17 @@ struct ShaderVariantVertexStreamOutput {
+ };
+ 
++// FineWine: writes the clip positions into a buffer and draws nothing, see SM50_SHADER_CAPTURE_POSITION_DATA.
++struct ShaderVariantVertexCapture {
++  using this_type = ShaderVariantVertexCapture;
++  ManagedInputLayout input_layout_handle;
++  bool operator==(const this_type &rhs) const { return input_layout_handle == rhs.input_layout_handle; }
++};
++
+ using ShaderVariant =
+     std::variant<ShaderVariantDefault, ShaderVariantVertex, ShaderVariantPixel,
+                  ShaderVariantTessellationVertexHull,
+                  ShaderVariantTessellationDomain, ShaderVariantVertexStreamOutput,
+-                 ShaderVariantGeometryVertex, ShaderVariantGeometry>;
++                 ShaderVariantGeometryVertex, ShaderVariantGeometry,
++                 ShaderVariantVertexCapture>;
+ 
+ class ThreadpoolWork {
+@@ -206,4 +215,5 @@ class Shader {
+ public:
+   virtual ~Shader() {};
++  character::ShaderFacts facts; // FineWine: of a vertex shader, see CharacterShader.hpp.
+   /* FIXME: exposed implementation detail */
+   virtual sm50_shader_t handle() = 0;
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index ca031b7..1f63d24 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -858,8 +858,14 @@ public:
+ 
+     std::unique_lock<d3d11_device_mutex> lock(device_->mutex);
++    if (device_->depthTrace.contact && device_->depthTrace.flow) // FineWine: features offer themselves for the device that presents.
++      SceneSwitches::attach(device_->depthTrace.scene.device = device_->GetDXMTDevice().queue().scene);
+ 
+     device_context_->PrepareFlush();
+     if (hr == DXGI_STATUS_OCCLUDED) {
+       if (device_->depthTrace.enabled) device_->depthTrace.reset();
++      if (device_->depthTrace.contact && device_->depthTrace.flow) { // FineWine: Present does not come while the window is covered.
++        device_->depthTrace.epoch.tear();
++        device_->GetDXMTDevice().queue().CurrentChunk()->emitcc([](ArgumentEncodingContext &ctx) { ctx.idleScene(); });
++      }
+       // flush commands without presenting
+       device_context_->Commit();
+diff --git a/src/dxmt/CameraTrace.hpp b/src/dxmt/CameraTrace.hpp
+index 03dd416..a15d87a 100644
+--- a/src/dxmt/CameraTrace.hpp
++++ b/src/dxmt/CameraTrace.hpp
+@@ -18,5 +18,5 @@ class CameraTrace {
+   const bool log = !setting.empty(), asked = !env::getEnvVar("DXMT_IDV_MATERIAL").empty();
+   const double metre = units(env::getEnvVar("DXMT_IDV_METRE"));
+-  struct Patch { uint64_t renames; std::vector<char> data; };
++  struct Patch { uint64_t renames; std::vector<char> data; uint64_t turn; };
+   struct Sent { int slot; uint64_t seq; unsigned search, chosen, known; bool end; };
+   struct Past { std::array<Finder::Camera, Finder::choices> cameras; uint64_t frame = 0; };
+@@ -27,4 +27,6 @@ class CameraTrace {
+   std::unordered_map<uint64_t, Patch> patches; // By serial: contents that only the GPU has, see patch().
+   std::array<uint64_t, 4> scenes{}; // Depth textures that matched lately.
++  uint64_t last = 0, voted = 0;     // The one that the last composite has read, and the one whose draws count in this frame.
++  uint64_t generation = 0;          // The number of SceneEpoch.hpp.
+   std::deque<Sent> sent;
+   std::array<Past, 2> past, kept;   // This frame and the one before. The same for the one whose depth the GPU still has.
+@@ -36,4 +38,5 @@ class CameraTrace {
+   double nextSearch = 0, nextLine = 0, nextFailure = 0;
+   bool open = false, matched = false, partly = false;
++  uint64_t turns = 0; // Counts the calls of patch().
+ 
+   static double seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+@@ -48,5 +51,5 @@ class CameraTrace {
+ 
+   template<class Buffer>
+-  const char *contents(Buffer &dynamic) {
++  const char *contents(Buffer &dynamic, uint64_t *turn = nullptr) {
+     auto allocation = dynamic->immediateName();
+     if (!allocation || !allocation->mappedMemory(0)) return nullptr;
+@@ -55,5 +58,7 @@ class CameraTrace {
+     // An address proves nothing: after a rename, or in a new buffer, the same one holds something else.
+     auto i = patches.find(dynamic->serial);
+-    return i != patches.end() && i->second.renames == dynamic->renames() ? i->second.data.data() : memory;
++    if (i == patches.end() || i->second.renames != dynamic->renames()) return memory;
++    if (turn) *turn = i->second.turn;
++    return i->second.data.data();
+   }
+ 
+@@ -142,10 +147,39 @@ class CameraTrace {
+     if (!main.valid) return;
+     line(main, now);
+-    if (asked && check.usable()) sight = camera::sight(main.matrix, main.lens, metre);
++    if ((asked || scene) && check.usable()) sight = camera::sight(main.matrix, main.lens, metre);
+   }
+ 
+ public:
++  bool scene = false; // A feature that knows the scene asks for the camera, see SceneSwitch.hpp.
++  // Nobody asks any more. Gives everything back, and a camera that is asked for later has to earn its trust anew.
++  void rest() {
++    finder = {}, check = {};
++    probe = nullptr, depth = nullptr;
++    patches = {}, scenes = {}, last = 0, sent = {}, past = kept = {}, busy = {};
++    sight = {};
++    ++search;
++    index = expected = tries = 0;
++    nextSearch = 0;
++    open = matched = false;
++  }
++
+   // A refused package needs no camera.
+-  bool on() const { return log || (asked && !SceneView::unwanted.load(std::memory_order_relaxed)); }
++  bool on() const { return log || scene || (asked && !SceneView::unwanted.load(std::memory_order_relaxed)); }
++
++  // What a draw sees of a constant buffer, for CharacterWatch.hpp. Null if the CPU cannot tell. The id is that of the upload.
++  struct Constants { const char *data; unsigned bytes; std::array<uint64_t, 4> id; };
++  template<class Stage> Constants constants(Stage &stage, unsigned slot) {
++    if (!stage.ConstantBuffers.test_bound(slot)) return {};
++    auto &entry = stage.ConstantBuffers.at(slot);
++    UINT length = 0, flags = 0;
++    auto dynamic = entry.Buffer ? entry.Buffer->dynamicBuffer(&length, &flags) : nullptr;
++    uint64_t turn = 0;
++    const char *data = dynamic ? contents(dynamic, &turn) : nullptr;
++    const uint64_t from = uint64_t(entry.FirstConstant)*16;
++    if (!data || from >= length) return {};
++    return {data+from, unsigned(std::min<uint64_t>(length-from, uint64_t(entry.NumConstants)*16)), {dynamic->serial, dynamic->renames(), turn, from}};
++  }
++  // Whether this is the depth of the scene, for everybody but the camera: the one that the last composite has read.
++  bool shows(uint64_t z) const { return z && z == last; }
+ 
+   // Part of a constant buffer was replaced by a copy on the GPU, so the memory of the CPU is behind from here on.
+@@ -155,5 +189,5 @@ public:
+     if (!now || length > 65536 || offset+bytes > length) return;
+     if (!std::exchange(partly, true)) say([] { return "IDV camera: constant buffers are also changed in parts"; });
+-    Patch next{dynamic->renames(), {now, now+length}};
++    Patch next{dynamic->renames(), {now, now+length}, ++turns};
+     std::memcpy(next.data.data()+offset, data, bytes);
+     if (patches.size() > 256) patches.clear(); // Not earlier, `now` may lie in one of them.
+@@ -165,11 +199,16 @@ public:
+   void draw(uint64_t z, unsigned w, unsigned h, Stage &vs) {
+     if (std::find(scenes.begin(), scenes.end(), z) == scenes.end()) return;
++    // For an effect, of several scenes in one frame only one has a vote: that of the last composite, else the last one.
++    const bool turn = scene && open && z != voted;
++    if (turn && voted == last) return;
+     const unsigned stride = std::max(1u, expected/Finder::sampled);
+-    if (!open) {
++    if (!open || turn) {
+       const double now = seconds();
+-      if (finder.searching() && now < nextSearch) return;
++      if (!turn && finder.searching() && now < nextSearch) return;
+       if (finder.searching()) nextSearch = now + .5;
+       finder.begin(double(w)/h, tries % 3 == 2, 1); // SsaoMatch.hpp only takes a scene cleared to 1 and drawn with less.
+       open = true;
++      voted = z;
++      index = 0;
+     }
+     if (index++ % stride || finder.draws() >= 2*Finder::sampled) return;
+@@ -192,7 +231,10 @@ public:
+   }
+ 
+-  // The depth of this frame has been found, so the scene is complete. `done` is the last command buffer that has ended.
+-  void match(uint64_t z, const Rc<Texture> &texture, uint64_t done) {
++  // The depth of this frame has been found, so the scene is complete. `done` is the last command buffer that has ended. With
++  // another `number` (SceneEpoch.hpp) nobody waits for results that are still on their way. What the camera has proven stays.
++  void match(uint64_t z, const Rc<Texture> &texture, uint64_t done, uint64_t number) {
+     if (matched) return;
++    if (std::exchange(generation, number) != number) renumber();
++    last = z;
+     if (std::find(scenes.begin(), scenes.end(), z) == scenes.end()) {
+       std::rotate(scenes.begin(), scenes.end()-1, scenes.end());
+@@ -200,4 +242,5 @@ public:
+       return;
+     }
++    open &= !scene || voted == z; // Else the votes are those of another scene.
+     matched = true;
+     depth = texture;
+diff --git a/src/dxmt/Live.hpp b/src/dxmt/Live.hpp
+index 41c6936..0588a13 100644
+--- a/src/dxmt/Live.hpp
++++ b/src/dxmt/Live.hpp
+@@ -63,5 +63,5 @@ public:
+   template<class Data, class Fences>
+   void material(WMT::Device device, WMT::CommandBuffer buffer, Data &data, Fences &fences) {
+-    external.material(device, buffer, data, fences);
++    if (data.effects) external.material(device, buffer, data, fences);
+   }
+ 
+@@ -70,5 +70,5 @@ public:
+   template<class Data, class Fences>
+   void change(WMT::Device device, WMT::CommandBuffer buffer, Data &data, Fences &fences) {
+-    if (external.change(device, buffer, data, fences) || data.drawn) return;
++    if ((data.effects && external.change(device, buffer, data, fences)) || data.drawn) return;
+     auto pass = buffer.blitCommandEncoder();
+     data.wait(fences, [&](auto &fence) { pass.waitForFence(fence); });
+diff --git a/src/dxmt/SsaoPass.hpp b/src/dxmt/SsaoPass.hpp
+index 7d92b22..dfa85cb 100644
+--- a/src/dxmt/SsaoPass.hpp
++++ b/src/dxmt/SsaoPass.hpp
+@@ -5,6 +5,8 @@ struct SsaoData : EncoderData {
+   uint32_t settings[4];
+   bool shadow, classic; // Without shadow only external packages that change the picture may run.
++  bool effects;         // The launcher asked for its effects, not only a feature for the scene.
+   bool drawn = false;   // Something in this step has updated its fences, so what follows waits for them too.
+   SceneView camera;
++  std::shared_ptr<SceneLayer::Frame> scene; // Null unless a feature asked for it.
+ 
+   // The parts of this step run one after the other on the same picture. Each waits for what came before the step and
+@@ -22,6 +24,33 @@ struct SsaoData : EncoderData {
+ };
+ 
++// FineWine: what is known of the scene, and everything this step has to wait for because of it.
++void ArgumentEncodingContext::finishScene(SsaoData &data, const SceneView &camera, const SceneMoment &moment) {
++  if (!moment.settings.characters()) return;
++  SceneCost::Timer timer(SceneCost::Encode);
++  WMT::Texture depth = data.depth.texture();
++  data.scene = scene_.finish(device_, lib.getLibrary(), moment, camera, uint32_t(depth.width()), uint32_t(depth.height()), seq_id_, queue_.CoherentSeqId(), queue_.scene->failed);
++  queue_.scene->broken = scene_.never();
++  if (!data.scene) return;
++  const auto load = queue_.scene->busy.read();
++  data.scene->gpuMs = float(load.busy), data.scene->frameMs = float(load.interval), data.scene->ease = load.ease;
++  // Only passes within one round of the fences, as dxmt_deptrack.cpp does it.
++  for (auto stage : {data.scene->stage.get(), data.scene->stageBefore.get()})
++    if (stage) for (auto id : stage->writers) if (data.id - id < kLane) data.fence_wait.set(id);
++  for (auto &c : data.scene->captured) if (c.index) trackBuffer<PipelineStage::Compute>(c.index.ptr(), ResourceAccess::Read);
++}
++
++// FineWine: the end of a frame that nobody sees because the window is covered. Present does not come then, and what a switch or
++// a pause ends has to end all the same.
++void ArgumentEncodingContext::idleScene() {
++  SceneSwitches::attach(queue_.scene);
++  [[maybe_unused]] const unsigned on = queue_.scene->on;
++  scene_.present(on, queue_.CoherentSeqId());
++  queue_.scene->busy.on = scene_.active();
++  // FineWine: the parts that end a frame come here.
++}
++
+ void ArgumentEncodingContext::ssao(Rc<Texture> &target, uint64_t view, Rc<Texture> &depth,
+-                                   WMT::RenderPipelineState pipeline, uint32_t request, const SceneView &camera) {
++                                   WMT::RenderPipelineState pipeline, uint32_t request, const SceneView &camera,
++                                   const SceneMoment &moment) {
+   assert(!encoder_current);
+   auto data = allocate<SsaoData>();
+@@ -36,4 +65,6 @@ void ArgumentEncodingContext::ssao(Rc<Texture> &target, uint64_t view, Rc<Textur
+   data->pipeline = pipeline;
+   data->camera = camera;
++  finishScene(*data, camera, moment);
++  data->effects = request != 0;
+   data->shadow = request & (2u << 16);
+   data->classic = request & (1u << 23);
+@@ -45,4 +76,54 @@ void ArgumentEncodingContext::ssao(Rc<Texture> &target, uint64_t view, Rc<Textur
+ }
+ 
++// FineWine: the positions of a character, by the vertex shader of the draw before. Nothing is rasterized.
++void ArgumentEncodingContext::capture(WMT::RenderPipelineState pipeline, const character::Draw &draw, uint64_t index_offset) {
++  SceneCost::Timer timer(SceneCost::Encode);
++  auto pass = currentRenderEncoder();
++  if (pass->pipeline_failed || !pass->last_pso) return;
++  SceneLayer::Place where{device_, seq_id_, queue_.CoherentSeqId(), draw.indexBytes ? ibuf_.ptr() : nullptr, index_offset, {}};
++  if (draw.scenery) for (uint32_t left = draw.streams; left; left &= left-1) where.streams[std::countr_zero(left)] = vbuf_[std::countr_zero(left)].buffer.ptr();
++  const auto room = scene_.capture(where, draw);
++  if (!room) return;
++  BufferAllocation *index = draw.indexBytes ? ibuf_->current() : nullptr;
++  auto table = getMappedArgumentBuffer<uint64_t>(draw.table);
++  table[0] = room->address;
++  table[1] = uint64_t(room->count) << 32 | room->first;
++  scene_.wrote(pass->encoder_id_vertex);
++  retainAllocation(room->memory->current());
++  makeResident<PipelineStage::Vertex, PipelineKind::Ordinary>(room->memory, false, true);
++  auto &offset = encodeRenderCommand<wmtcmd_render_setbufferoffset>();
++  offset.type = WMTRenderCommandSetVertexBufferOffset;
++  offset.offset = getFinalArgumentBufferOffset(draw.table);
++  offset.index = SM50_BINDING_INDEX_STREAM_OUTPUT0;
++  pass->use_emulated_so = 1;
++  auto use = [&](WMT::RenderPipelineState state) {
++    auto &cmd = encodeRenderCommand<wmtcmd_render_setpso>();
++    cmd.type = WMTRenderCommandSetPSO;
++    cmd.pso = state;
++  };
++  use(pipeline);
++  if (index) {
++    auto &cmd = encodeRenderCommand<wmtcmd_render_draw_indexed>();
++    cmd.type = WMTRenderCommandDrawIndexed;
++    cmd.primitive_type = WMTPrimitiveTypeTriangle;
++    cmd.index_type = draw.indexBytes == 4 ? WMTIndexTypeUInt32 : WMTIndexTypeUInt16;
++    cmd.index_count = draw.count;
++    cmd.index_buffer = index->buffer();
++    cmd.index_buffer_offset = index->currentSuballocationOffset() + index_offset + uint64_t(draw.first)*draw.indexBytes;
++    cmd.instance_count = draw.instances;
++    cmd.base_vertex = draw.base;
++    cmd.base_instance = draw.firstInstance;
++  } else {
++    auto &cmd = encodeRenderCommand<wmtcmd_render_draw>();
++    cmd.type = WMTRenderCommandDraw;
++    cmd.primitive_type = WMTPrimitiveTypeTriangle;
++    cmd.vertex_start = draw.first;
++    cmd.vertex_count = draw.count;
++    cmd.instance_count = draw.instances;
++    cmd.base_instance = draw.firstInstance;
++  }
++  use(pass->last_pso);
++}
++
+ template<class Fences>
+ static void encodeSsao(WMT::CommandBuffer buffer, SsaoData &data, Fences &fences) {
+diff --git a/src/dxmt/dxmt_buffer.hpp b/src/dxmt/dxmt_buffer.hpp
+index 057e767..65b7f4a 100644
+--- a/src/dxmt/dxmt_buffer.hpp
++++ b/src/dxmt/dxmt_buffer.hpp
+@@ -137,4 +137,5 @@ public:
+   void
+   updateContents(uint64_t offset, const void *data, uint64_t length, uint32_t suballocation = 0) noexcept {
++    changes.fetch_add(1, std::memory_order_relaxed);
+     if (likely(mappedMemory_ != nullptr && !flags_.test(BufferAllocationFlag::GpuManaged))) {
+       memcpy(reinterpret_cast<char *>(mappedMemory_) + suballocation * suballocation_size_ + offset, data, length);
+@@ -146,4 +147,9 @@ public:
+   DXMT_RESOURCE_RESIDENCY_STATE residencyState;
+   small_vector<GenericAccessTracker, 1> fenceTrackers;
++  // FineWine, for CharacterRange.hpp: a number that no other allocation gets, how often the content changed, and the last
++  // command buffer in which the GPU writes into it.
++  const uint64_t serial = ++serials;
++  std::atomic<uint64_t> changes{0}, written{0};
++  static inline std::atomic<uint64_t> serials{0};
+ 
+ private:
+@@ -174,4 +180,8 @@ private:
+ class Buffer {
+ public:
++  // FineWine, for CharacterSteady.hpp: a number that no other buffer gets.
++  const uint64_t serial = ++serials;
++  static inline std::atomic<uint64_t> serials{0};
++
+   void incRef();
+   void decRef();
+diff --git a/src/dxmt/dxmt_command.metal b/src/dxmt/dxmt_command.metal
+index fd6afd0..1bc8f50 100644
+--- a/src/dxmt/dxmt_command.metal
++++ b/src/dxmt/dxmt_command.metal
+@@ -312,4 +312,5 @@ constexpr sampler gamma_sampler(coord::normalized, filter::linear, address::clam
+ #include "Live.metal"
+ #include "Camera.metal"
++#include "Character.metal"
+ #include "Comparison.metal"
+ struct DXMTPresentMetadata {
+diff --git a/src/dxmt/dxmt_command_queue.cpp b/src/dxmt/dxmt_command_queue.cpp
+index 3c4d405..d0243f9 100644
+--- a/src/dxmt/dxmt_command_queue.cpp
++++ b/src/dxmt/dxmt_command_queue.cpp
+@@ -209,5 +209,7 @@ CommandQueue::WaitForFinishThread() {
+     if (chunk.attached_cmdbuf.status() == WMTCommandBufferStatusError) {
+       ERR("Device error at frame ", chunk.frame_, ": ", chunk.attached_cmdbuf.error().description().getUTF8String());
++      scene->failed.store(internal_seq, std::memory_order_release); // FineWine: before cpu_coherent says that it is done.
+     }
++    if (scene->busy.on.load(std::memory_order_relaxed)) scene->busy.add(chunk.frame_, chunk.attached_cmdbuf.gpuStartTime(), chunk.attached_cmdbuf.gpuEndTime());
+     if (auto logs = chunk.attached_cmdbuf.logs()) {
+       for (auto &log : logs.elements()) {
+diff --git a/src/dxmt/dxmt_command_queue.hpp b/src/dxmt/dxmt_command_queue.hpp
+index 840c4ee..48394ff 100644
+--- a/src/dxmt/dxmt_command_queue.hpp
++++ b/src/dxmt/dxmt_command_queue.hpp
+@@ -21,4 +21,5 @@
+ 
+ #include "Metal.hpp"
++#include "SceneAbility.hpp"
+ #include "dxmt_allocation.hpp"
+ #include "dxmt_capture.hpp"
+@@ -202,4 +203,5 @@ public:
+   ResourceInitializer initializer;
+   CounterPool counter_pool;
++  const std::shared_ptr<SceneAbility> scene = std::make_shared<SceneAbility>(); // FineWine: see SceneAbility.hpp.
+ 
+   CommandQueue(WMT::Device device);
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 3cb6841..314f951 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -571,4 +571,9 @@ ArgumentEncodingContext::present(Rc<Texture> &texture, Rc<Presenter> &presenter,
+   encoder_info->after = after;
+   encoder_info->metadata = metadata;
++  // FineWine: the scene of this frame. Without a feature that asks, the clocks stop and the memory goes.
++  SceneSwitches::attach(queue_.scene);
++  encoder_info->scene = scene_.present(queue_.scene->on, queue_.CoherentSeqId());
++  queue_.scene->busy.on = scene_.active();
++  scene_.log(frame_id_);
+ 
+   encoder_current = encoder_info;
+@@ -1118,4 +1123,5 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+     case EncoderType::Present: {
+       auto data = static_cast<PresentData *>(current);
++      [[maybe_unused]] const unsigned on = queue_.scene->on; // FineWine: the switches of now, read once for the whole step.
+       data->metadata.native_level |= live_.encoded;
+       live_.encoded = 0;
+@@ -1204,4 +1210,11 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+     case EncoderType::Ssao: {
+       auto data = static_cast<SsaoData *>(current);
++      [[maybe_unused]] const unsigned on = queue_.scene->on; // FineWine: the switches of now, read once for the whole step.
++      if (data->scene) {
++        SceneCost::Timer timer(SceneCost::Encode);
++        scene_.draw(device_, lib.getLibrary(), cmdbuf, *data->scene, data->depth.texture(), data->color.texture(),
++            [&](auto &&use) { data->wait(fence_pool_, use); }, [&](auto &&use) { data->update(fence_pool_, use); });
++      }
++      // FineWine: the parts that need data->scene come here, on the bare picture of the scene.
+       live_.material(device_, cmdbuf, *data, fence_pool_);
+       if (data->shadow && data->classic) {
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index 2cb5d51..e19339e 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -39,4 +39,5 @@
+ #include "Effects.hpp"
+ #include "CameraPass.hpp"
++#include "SceneLayer.hpp"
+ 
+ #define DXMT_IMPLEMENT_ME __builtin_unreachable();
+@@ -276,4 +277,5 @@ struct PresentData : EncoderData {
+   double after;
+   DXMTPresentMetadata metadata;
++  SceneFactsRef scene; // FineWine: null unless the scene of this frame was recognised and a feature asked for it.
+ };
+ 
+@@ -369,4 +371,8 @@ public:
+     if (allocation->flags().test(BufferAllocationFlag::GpuReadonly))
+       return;
++    if (flags & ResourceAccess::Write) {
++      allocation->changes.fetch_add(1, std::memory_order_relaxed);
++      allocation->written.store(seq_id_, std::memory_order_relaxed);
++    }
+     auto &tracker = allocation->fenceTrackers[allocation->currentSuballocation()];
+     track<stage>(tracker, flags);
+@@ -696,6 +702,9 @@ public:
+ 
+   void ssao(Rc<Texture> &target, uint64_t view, Rc<Texture> &depth,
+-            WMT::RenderPipelineState pipeline, uint32_t request, const SceneView &camera = {});
++            WMT::RenderPipelineState pipeline, uint32_t request, const SceneView &camera = {}, const SceneMoment &moment = {});
+   void camera(Rc<Texture> &depth, camera::Job &&job);
++  void capture(WMT::RenderPipelineState pipeline, const character::Draw &draw, uint64_t index_offset);
++  void finishScene(struct SsaoData &data, const SceneView &camera, const SceneMoment &moment);
++  void idleScene();
+   void present(Rc<Texture> &texture, Rc<Presenter> &presenter, double after, DXMTPresentMetadata metadata);
+ 
+@@ -884,4 +893,5 @@ private:
+   WMT::Device device_;
+   LiveGraphics live_;
++  SceneLayer scene_;
+ 
+ public:
+diff --git a/src/winemetal/Metal.hpp b/src/winemetal/Metal.hpp
+index 8224a0c..267d15d 100644
+--- a/src/winemetal/Metal.hpp
++++ b/src/winemetal/Metal.hpp
+@@ -665,4 +665,9 @@ public:
+   }
+ 
++  uint64_t
++  gpuStartTime() {
++    return MTLCommandBuffer_property(handle, WMTCommandBufferPropertyGPUStartTime);
++  }
++
+   uint64_t
+   gpuEndTime() {
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index 8ac40b4..3326bef 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -3443,4 +3443,38 @@ _WMTSetShaderCompileThread(void *obj) {
+ }
+ 
++/* FineWine: the switches of the features for the scene of a game (SceneSwitch.hpp), shared with the View menu of the Mac
++ * driver (cocoa_app.m). What DXMT can do and what is on goes into the state of the notification "finewine.scene.is.<process
++ * id>", the last choice from the menu comes back from "finewine.scene.<process id>". Asked once a frame, and mostly that is a
++ * look into shared memory. */
++static NTSTATUS
++_WMTSceneSwitch(void *obj) {
++  struct unixcall_generic_obj_uint64_uint64_ret *params = obj;
++  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
++  static int is = NOTIFY_TOKEN_INVALID, chosen = NOTIFY_TOKEN_INVALID;
++  static uint64_t told, choice;
++  char name[64];
++  int changed = 0;
++
++  pthread_mutex_lock(&lock);
++  if (chosen == NOTIFY_TOKEN_INVALID) {
++    snprintf(name, sizeof(name), "finewine.scene.is.%d", getpid());
++    if (notify_register_check(name, &is) != NOTIFY_STATUS_OK)
++      is = NOTIFY_TOKEN_INVALID;
++    snprintf(name, sizeof(name), "finewine.scene.%d", getpid());
++    if (notify_register_check(name, &chosen) != NOTIFY_STATUS_OK)
++      chosen = NOTIFY_TOKEN_INVALID;
++  }
++  if (is != NOTIFY_TOKEN_INVALID && told != params->arg && notify_set_state(is, params->arg) == NOTIFY_STATUS_OK) {
++    told = params->arg;
++    snprintf(name, sizeof(name), "finewine.scene.is.%d", getpid());
++    notify_post(name);
++  }
++  if (chosen != NOTIFY_TOKEN_INVALID && notify_check(chosen, &changed) == NOTIFY_STATUS_OK && changed)
++    notify_get_state(chosen, &choice);
++  params->ret = choice;
++  pthread_mutex_unlock(&lock);
++  return STATUS_SUCCESS;
++}
++
+ const void *__wine_unix_call_funcs[] = {
+     &_NSObject_retain,
+@@ -3591,4 +3625,5 @@ const void *__wine_unix_call_funcs[] = {
+     &_MTLTexture_getBytes,
+     &_WMTSetShaderCompileThread,
++    [156] = &_WMTSceneSwitch,
+ };
+ 
+@@ -3742,4 +3777,5 @@ const void *__wine_unix_call_wow64_funcs[] = {
+     &_MTLTexture_getBytes,
+     &_WMTSetShaderCompileThread,
++    [156] = &_WMTSceneSwitch,
+ };
+ #endif
+diff --git a/src/winemetal/winemetal.h b/src/winemetal/winemetal.h
+index b4f2000..6187311 100644
+--- a/src/winemetal/winemetal.h
++++ b/src/winemetal/winemetal.h
+@@ -2156,3 +2156,7 @@ WINEMETAL_API void MTLTexture_getBytes(
+ WINEMETAL_API void WMTSetShaderCompileThread(void);
+ 
++/* FineWine: tells the game window's menu which features for the scene of a game are there and which are on, and returns the
++ * last choice made in it. SceneChoice.hpp describes the bits of both. */
++WINEMETAL_API uint64_t WMTSceneSwitch(uint64_t state);
++
+ #endif
+\ No newline at end of file
+diff --git a/src/winemetal/winemetal_thunks.c b/src/winemetal/winemetal_thunks.c
+index 8c5e58e..5f83ce7 100644
+--- a/src/winemetal/winemetal_thunks.c
++++ b/src/winemetal/winemetal_thunks.c
+@@ -1337,2 +1337,12 @@ WMTSetShaderCompileThread(void) {
+   UNIX_CALL(146, NULL);
+ }
++
++WINEMETAL_API uint64_t
++WMTSceneSwitch(uint64_t state) {
++  struct unixcall_generic_obj_uint64_uint64_ret params;
++  params.handle = NULL_OBJECT_HANDLE;
++  params.arg = state;
++  params.ret = 0;
++  UNIX_CALL(156, &params);
++  return params.ret;
++}

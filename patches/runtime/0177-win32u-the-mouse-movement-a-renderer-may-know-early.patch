@@ -1,0 +1,356 @@
+win32u: the mouse movement a renderer may know early
+
+A program that draws 60 pictures a second reads the mouse 60 times a second, and what it draws from
+that is on the display 8 to 40 ms later. DXMT's late camera moves the newest picture to the
+camera of the moment just before it is shown. For that it has to know which movement Wine has
+received and the program has not read yet.
+
+While somebody asks, win32u keeps the last 1024 movements that this process receives, from the Mac
+driver and from its own SendInput, with the times their messages carry, and up to which time the
+program has taken the mouse from its queue or asked for the pointer. finewine_mouse_look() hands
+out what is new; the native half of winemetal looks it up by name. Nothing is noted before the
+first look, and noting ends by itself when nobody has looked for a second. It is 24 KB inside the
+process: no file, no name, no other program. So a tool that turns a gamepad's stick into a mouse by
+its own SendInput is not known early, and the late camera then follows the game's own cameras. No
+lock is taken where input passes, and no input is added, changed or held back.
+
+tests/check-identityv-late-input.py compiles finewine_mouse.h: two threads that note at once, one
+that stops in the middle, more than the ring holds. tests/idvbench: bench --mouse raw, --mouse poll.
+diff --git a/dlls/win32u/finewine_mouse.h b/dlls/win32u/finewine_mouse.h
+new file mode 100644
+index 0000000..e104249
+--- /dev/null
++++ b/dlls/win32u/finewine_mouse.h
+@@ -0,0 +1,145 @@
++/*
++ * FineWine: the mouse movement that has come in and that the program may not have read yet
++ *
++ * A renderer that turns its newest picture to the newest camera (the late camera in DXMT, see patches/runtime/0177) asks
++ * for it through finewine_mouse_look() in input.c. It gets what this process receives: the events of the Mac driver and
++ * the program's own SendInput. Nothing leaves the process. Nothing is noted before somebody looks, and noting ends by
++ * itself when nobody has looked for a second. No input is added, changed or held back.
++ *
++ * A movement has two times. That of its message, to compare with what the program has read: the Mac driver relates its
++ * events to Wine's clock once, when the program starts, and may be up to 16 ms early for the whole session. And that of
++ * the counter when it came in, for everything else.
++ *
++ * Any thread may note, none of them waits. Beside a movement lies a number made from all of it and its place in the
++ * order: a slot that is half written, or written over, never passes for a whole one.
++ * A thread that stops in the middle costs its own movement. No Wine types here: tests/check-identityv-late-input.py
++ * compiles this file as it is.
++ */
++#ifndef __WINE_WIN32U_FINEWINE_MOUSE_H
++#define __WINE_WIN32U_FINEWINE_MOUSE_H
++
++#include <stdint.h>
++
++enum { FINEWINE_MOVEMENTS = 1024, FINEWINE_LOOK_AGAIN = 1000 /* milliseconds */ };
++
++struct finewine_mouse
++{
++    uint32_t looked;                     /* when somebody last asked, 0: nobody does */
++    uint32_t epoch;                      /* how often noting has begun */
++    uint32_t read_message, read_position;/* up to when the program has got the mouse: by message or raw input, by GetCursorPos */
++    uint32_t last_time;                  /* of the newest movement's message */
++    uint64_t count;
++    struct { uint64_t moved, came, check; } last[FINEWINE_MOVEMENTS];
++};
++
++struct finewine_movement
++{
++    uint64_t came;                       /* counter when it came in, 100 ns */
++    uint32_t time;                       /* of the message it becomes, milliseconds */
++    int32_t dx, dy, unused;
++};
++
++struct finewine_look                     /* of one reader, all 0 at first */
++{
++    uint64_t taken, missing;             /* number of the last movement it has; one that was not there */
++    uint32_t since, epoch, lost;         /* since when it is missing; `lost`: movements it never got */
++    uint32_t read_message, read_position, unused;
++};
++
++static inline uint64_t finewine_mouse_check( uint64_t moved, uint64_t came, uint64_t number )
++{
++    return moved ^ came * 0xc2b2ae3d27d4eb4full ^ number * 0x9e3779b97f4a7c15ull;
++}
++
++/* Is anybody interested? The one look at a switch that is off costs one read. */
++static inline int finewine_mouse_wanted( struct finewine_mouse *mouse, uint32_t now )
++{
++    uint32_t looked = __atomic_load_n( &mouse->looked, __ATOMIC_ACQUIRE );
++
++    if (!looked) return 0;
++    if ((int32_t)(now - looked) <= FINEWINE_LOOK_AGAIN) return 1;
++    __atomic_compare_exchange_n( &mouse->looked, &looked, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED );
++    return 0;
++}
++
++static inline void finewine_mouse_note( struct finewine_mouse *mouse, uint64_t came, uint32_t time, int dx, int dy )
++{
++    uint64_t moved, number;
++
++    if (!dx && !dy) return;
++    __atomic_store_n( &mouse->last_time, time, __ATOMIC_RELAXED );
++    dx = dx < INT16_MIN ? INT16_MIN : dx > INT16_MAX ? INT16_MAX : dx;
++    dy = dy < INT16_MIN ? INT16_MIN : dy > INT16_MAX ? INT16_MAX : dy;
++    moved = (uint64_t)time << 32 | (uint32_t)(uint16_t)dx << 16 | (uint16_t)dy;
++    number = __atomic_add_fetch( &mouse->count, 1, __ATOMIC_ACQ_REL );
++    __atomic_store_n( &mouse->last[number % FINEWINE_MOVEMENTS].moved, moved, __ATOMIC_RELAXED );
++    __atomic_store_n( &mouse->last[number % FINEWINE_MOVEMENTS].came, came, __ATOMIC_RELAXED );
++    __atomic_store_n( &mouse->last[number % FINEWINE_MOVEMENTS].check, finewine_mouse_check( moved, came, number ), __ATOMIC_RELEASE );
++}
++
++/* The program has got the mouse up to this time. Never goes back. */
++static inline void finewine_mouse_reached( uint32_t *mark, uint32_t time )
++{
++    uint32_t old = __atomic_load_n( mark, __ATOMIC_RELAXED );
++
++    while ((int32_t)(time - old) > 0)
++        if (__atomic_compare_exchange_n( mark, &old, time, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED )) break;
++}
++
++/* What has come since the last look, at most `room` of it, in the order it was noted. Returns how many. */
++static inline unsigned int finewine_mouse_take( struct finewine_mouse *mouse, struct finewine_look *look,
++                                                struct finewine_movement *out, unsigned int room, uint32_t now )
++{
++    unsigned int n = 0;
++    uint32_t epoch;
++    uint64_t count;
++
++    /* Begin. Before this moment nothing is known. Of two who ask at the same time, one begins. */
++    if (!__atomic_load_n( &mouse->looked, __ATOMIC_ACQUIRE ) && !__atomic_exchange_n( &mouse->looked, now ? now : 1, __ATOMIC_ACQ_REL ))
++    {
++        __atomic_store_n( &mouse->read_message, now, __ATOMIC_RELAXED );
++        __atomic_store_n( &mouse->read_position, now, __ATOMIC_RELAXED );
++        __atomic_add_fetch( &mouse->epoch, 1, __ATOMIC_ACQ_REL );
++    }
++    __atomic_store_n( &mouse->looked, now ? now : 1, __ATOMIC_RELEASE );
++    look->read_message = __atomic_load_n( &mouse->read_message, __ATOMIC_ACQUIRE );
++    look->read_position = __atomic_load_n( &mouse->read_position, __ATOMIC_ACQUIRE );
++    count = __atomic_load_n( &mouse->count, __ATOMIC_ACQUIRE );
++    if ((epoch = __atomic_load_n( &mouse->epoch, __ATOMIC_ACQUIRE )) != look->epoch)
++    {
++        look->epoch = epoch;
++        look->taken = count;
++    }
++    if (count - look->taken > FINEWINE_MOVEMENTS) /* one that has not asked for long: only the last ones are still there */
++    {
++        look->lost += count - FINEWINE_MOVEMENTS - look->taken;
++        look->taken = count - FINEWINE_MOVEMENTS;
++    }
++    while (n < room && look->taken < count)
++    {
++        const uint64_t number = look->taken + 1;
++        const uint64_t check = __atomic_load_n( &mouse->last[number % FINEWINE_MOVEMENTS].check, __ATOMIC_ACQUIRE );
++        const uint64_t moved = __atomic_load_n( &mouse->last[number % FINEWINE_MOVEMENTS].moved, __ATOMIC_RELAXED );
++        const uint64_t came = __atomic_load_n( &mouse->last[number % FINEWINE_MOVEMENTS].came, __ATOMIC_RELAXED );
++
++        if (check == finewine_mouse_check( moved, came, number ))
++        {
++            out[n].came = came;
++            out[n].time = moved >> 32;
++            out[n].dx = (int16_t)(moved >> 16);
++            out[n++].dy = (int16_t)moved;
++        }
++        /* being written at this moment: a later look will find it. Not there for 2 ms, or written over: it is lost. */
++        else if (look->missing != number || (int32_t)(now - look->since) < 2)
++        {
++            if (look->missing != number) look->since = now;
++            look->missing = number;
++            break;
++        }
++        else look->lost++;
++        look->taken = number;
++    }
++    return n;
++}
++
++#endif /* __WINE_WIN32U_FINEWINE_MOUSE_H */
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index ad65b4b..79e2e52 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -33,6 +33,7 @@
+ #include "ntstatus.h"
+ #include "win32u_private.h"
+ #include "ntuser_private.h"
++#include "finewine_mouse.h"
+ #include "wine/server.h"
+ #include "wine/debug.h"
+ #include "kbd.h"
+@@ -676,6 +677,64 @@ static void update_mouse_coords( INPUT *input )
+     }
+ }
+ 
++/* FineWine: see finewine_mouse.h */
++static struct finewine_mouse finewine_mouse;
++
++/* For the native side of a renderer, which finds it by name. Any thread, also one that is not Wine's. */
++__attribute__((visibility("default"),used))
++unsigned int finewine_mouse_look( struct finewine_look *look, struct finewine_movement *moved, unsigned int room )
++{
++    return finewine_mouse_take( &finewine_mouse, look, moved, room, NtGetTickCount() );
++}
++
++/* The program has got the mouse up to this time. */
++void finewine_mouse_read( UINT time )
++{
++    if (__atomic_load_n( &finewine_mouse.looked, __ATOMIC_RELAXED )) finewine_mouse_reached( &finewine_mouse.read_message, time );
++}
++
++/* The program has got a whole buffer of raw input up to this time, with a mouse in it. `last`: at its end. If something else
++ * is there, the mouse itself is older, and one that comes now may say that it is older still. */
++void finewine_mouse_read_buffer( UINT time, BOOL last )
++{
++    UINT newest = __atomic_load_n( &finewine_mouse.last_time, __ATOMIC_RELAXED );
++
++    finewine_mouse_read( last || (INT)(newest - time) > 0 ? time : newest );
++}
++
++/* The movement as the server will compute it for raw input, see queue_mouse_message in server/queue.c. FALSE: none. */
++static BOOL get_finewine_movement( const MOUSEINPUT *mi, const struct raw_mouse *raw, const MOUSEINPUT *pending, struct finewine_movement *m )
++{
++    struct object_lock lock = OBJECT_LOCK_INIT;
++    const desktop_shm_t *desktop_shm;
++    LARGE_INTEGER counter;
++    INT x = 0, y = 0;
++    UINT i;
++
++    if (!finewine_mouse_wanted( &finewine_mouse, NtGetTickCount() )) return FALSE;
++    m->dx = m->dy = 0;
++    if (raw) for (i = 0; i < raw->count; i++) { m->dx += raw->data[i].x; m->dy += raw->data[i].y; }
++    else if (!(mi->dwFlags & MOUSEEVENTF_MOVE)) return FALSE;
++    else if (!(mi->dwFlags & MOUSEEVENTF_ABSOLUTE)) { m->dx = mi->dx; m->dy = mi->dy; }
++    else
++    {
++        while (get_shared_desktop( &lock, &desktop_shm ) == STATUS_PENDING)
++        {
++            x = desktop_shm->cursor.x;
++            y = desktop_shm->cursor.y;
++        }
++        if (pending && (pending->dwFlags & MOUSEEVENTF_ABSOLUTE)) { x = pending->dx; y = pending->dy; }
++        m->dx = mi->dx - x;
++        m->dy = mi->dy - y;
++    }
++    NtQueryPerformanceCounter( &counter, NULL );
++    m->came = counter.QuadPart;
++    /* raw movement alone goes out with what is kept, and with its time, see accum_mouse_motion */
++    m->time = !mi->dwFlags && pending && pending->dwFlags ? pending->time : mi->time;
++    if (!m->time) m->time = m->came / 10000; /* the server will take its clock, which is this one */
++    return TRUE;
++}
++
+ static const char *debugstr_mouseinput( const MOUSEINPUT *mi )
+ {
+     return wine_dbg_sprintf( "pos %s, flags %#x, data %#x, time %d", wine_dbgstr_point( (POINT *)&mi->dx ),
+@@ -745,6 +804,9 @@ NTSTATUS send_hardware_input( HWND hwnd, UINT flags, const INPUT *input, LPARAM
+     if (input->type == INPUT_MOUSE)
+     {
+         const struct raw_mouse empty_raw = {0}, *raw = lparam ? (void *)lparam : &empty_raw;
++        struct finewine_movement moved;
++        if (get_finewine_movement( &input->mi, flags & SEND_HWMSG_RAWINPUT ? raw : NULL, &get_user_thread_info()->mouse_motion.mi, &moved ))
++            finewine_mouse_note( &finewine_mouse, moved.came, moved.time, moved.dx, moved.dy );
+         return accum_mouse_motion( hwnd, flags, *input, raw );
+     }
+ 
+@@ -780,14 +842,18 @@ UINT WINAPI NtUserSendInput( UINT count, INPUT *inputs, int size )
+     for (i = 0; i < count; i++)
+     {
+         INPUT input = inputs[i];
++        struct finewine_movement moved;
++        BOOL noted = FALSE;
+         switch (input.type)
+         {
+         case INPUT_MOUSE:
+             /* we need to update the coordinates to what the server expects */
+             update_mouse_coords( &input );
++            noted = get_finewine_movement( &input.mi, NULL, NULL, &moved ); /* before the server's time, which is the message's */
+             /* fallthrough */
+         case INPUT_KEYBOARD:
+             status = server_send_hardware_message( 0, SEND_HWMSG_INJECTED, &input, 0 );
++            if (noted && !status) finewine_mouse_note( &finewine_mouse, moved.came, moved.time, moved.dx, moved.dy );
+             break;
+         case INPUT_HARDWARE:
+             RtlSetLastWin32Error( ERROR_CALL_NOT_IMPLEMENTED );
+@@ -857,6 +923,11 @@ BOOL WINAPI NtUserGetCursorPos( POINT *pt )
+     /* query new position from graphics driver if we haven't updated recently */
+     if (NtGetTickCount() - last_change > 100) ret = user_driver->pGetCursorPos( pt );
+     if (!ret) return FALSE;
++    if (__atomic_load_n( &finewine_mouse.looked, __ATOMIC_RELAXED ))
++    {
++        if (NtGetTickCount() - last_change > 100) last_change = NtGetTickCount(); /* the driver's, of this moment */
++        finewine_mouse_reached( &finewine_mouse.read_position, last_change );
++    }
+ 
+     SetRect( &rect, pt->x, pt->y, pt->x, pt->y );
+     rect = map_rect_raw_to_virt( rect, get_thread_dpi() );
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index 635a117..77c3cfe 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2916,6 +2916,9 @@ static BOOL process_hardware_message( MSG *msg, UINT hw_id, const struct hardwar
+         ERR( "unknown message type %x\n", msg->message );
+     set_thread_dpi_awareness_context( context );
+     if (!ret) thread_info->client_info->msg_source = prev_source;
++    /* FineWine: see finewine_mouse.h */
++    else if (remove && (is_mouse_message( msg->message ) || (msg->message == WM_INPUT && msg_data->rawinput.type == RIM_TYPEMOUSE)))
++        finewine_mouse_read( msg->time );
+     return ret;
+ }
+ 
+diff --git a/dlls/win32u/rawinput.c b/dlls/win32u/rawinput.c
+index 1430d35..58a3df3 100644
+--- a/dlls/win32u/rawinput.c
++++ b/dlls/win32u/rawinput.c
+@@ -470,6 +470,25 @@ UINT WINAPI NtUserGetRawInputDeviceInfo( HANDLE handle, UINT command, void *data
+     return *data_size;
+ }
+ 
++/* FineWine, for finewine_mouse.h: all that came before the last one in the buffer has been read, but only a mouse among
++ * them says that this is how the program gets its mouse. The server puts them together, see get_rawinput_buffer there. */
++static BOOL has_raw_mouse( const RAWINPUT *data, UINT size, BOOL *last )
++{
++    const UINT align = sizeof(void *) == 8 && !NtCurrentTeb()->WowTebOffset ? 7 : 3;
++    BOOL found = FALSE;
++    UINT pos = 0;
++
++    while (pos + 2 * sizeof(DWORD) <= size)
++    {
++        const RAWINPUTHEADER *header = (const RAWINPUTHEADER *)((const char *)data + pos);
++        *last = header->dwType == RIM_TYPEMOUSE;
++        found |= *last;
++        if (header->dwSize < 2 * sizeof(DWORD)) return FALSE;
++        pos += (header->dwSize + align) & ~align;
++    }
++    return found;
++}
++
+ /**********************************************************************
+  *         NtUserGetRawInputBuffer   (win32u.@)
+  */
+@@ -504,6 +523,11 @@ UINT WINAPI NtUserGetRawInputBuffer( RAWINPUT *data, UINT *data_size, UINT heade
+         else count = -1;
+         *data_size = reply->next_size;
+         if (reply->count) thread_info->message_time = reply->time;
++        if (reply->count && data)
++        {
++            BOOL last = FALSE;
++            if (has_raw_mouse( data, wine_server_reply_size( reply ), &last )) finewine_mouse_read_buffer( reply->time, last );
++        }
+     }
+     SERVER_END_REQ;
+ 
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index d45ad3d..91c8467 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -291,6 +291,8 @@ extern BOOL shared_object_release_seqlock( const shared_object_t *object, UINT64
+  */
+ extern const session_shm_t *shared_session;
+ extern NTSTATUS get_shared_desktop( struct object_lock *lock, const desktop_shm_t **desktop_shm );
++extern void finewine_mouse_read( UINT time );
++extern void finewine_mouse_read_buffer( UINT time, BOOL last );
+ extern NTSTATUS get_shared_queue( struct object_lock *lock, const queue_shm_t **queue_shm );
+ extern NTSTATUS get_shared_input( UINT tid, struct object_lock *lock, const input_shm_t **input_shm );
+ 

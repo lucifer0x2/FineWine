@@ -1,0 +1,589 @@
+d3d11, dxmt, winemetal: a late camera (FineWine)
+
+Between two frames of a game the display gets the newest one again, moved to the camera of that
+moment, so that turning looks like the display's rate. The hooks: the back buffer is kept before
+the interface, the interface's draws get another alpha blend that leaves the share of the scene
+in the back buffer's alpha, and at Present the finished picture goes to a thread on the native
+side (LateNative.cpp) that owns the drawables while the switch is on. Off, nothing changes.
+
+Tests: tests/check-identityv-late*.py, tests/idvbench/late/late.py.
+
+diff --git a/src/d3d11/DepthTrace.hpp b/src/d3d11/DepthTrace.hpp
+index 56ca139..46096a7 100644
+--- a/src/d3d11/DepthTrace.hpp
++++ b/src/d3d11/DepthTrace.hpp
+@@ -16,4 +16,5 @@
+ #endif
+ #include "SceneSwitch.hpp"
++#include "LateInterface.hpp"
+ #include "SunTrace.hpp"
+ #include "CharacterWatch.hpp"
+@@ -95,5 +96,6 @@ public:
+   }
+   void bind() { ++binds; }
+-  void deferred() { ++lists; }
++  LateInterface late;
++  void deferred() { ++lists; late.deferred(); }
+ 
+   template<class View>
+@@ -107,5 +109,7 @@ public:
+   template<class Texture>
+   void transfer(const char *operation, Texture *dst, uint64_t src = 0) {
++    late.other(src, "copied out of the back buffer");
+     if (!dst) return;
++    late.other(dst->idvSerial, "copied into the back buffer");
+     Event e;
+     e.operation = operation;
+@@ -151,4 +155,5 @@ public:
+     }
+     append(e, true);
++    deep = e.write || (e.compare && e.compare != D3D11_COMPARISON_ALWAYS);
+     // Nothing is captured in a frame that has no match any more, nor while there was none in the last ones.
+     inScene = scene.now.characters() && !staged && !lists && !dropped && previousBuffer && unmatched < 3 && e.write && e.format == 45 && e.samples == 1 &&
+@@ -182,5 +187,7 @@ public:
+   bool other = false;                   // It has said so, and the characters have not heard it yet.
+   unsigned unmatched = 0;               // Frames since the last scene.
++  bool deep = false; // The last draw had a depth of its own.
+   void reset() {
++    late.abandon();
+ #if __has_include("CameraTrace.hpp")
+     if (camera.on()) camera.next();
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index a8bedae..676a7f5 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -700,4 +700,5 @@ public:
+   STDMETHODCALLTYPE
+   ClearUnorderedAccessViewUint(D3D11UnorderedAccessView *pUAV, const UINT Values[4]) {
++    LateOther(pUAV, "cleared by unordered access");
+     InvalidateCurrentPass(true);
+     SwitchToComputeEncoder();
+@@ -770,4 +771,5 @@ public:
+   STDMETHODCALLTYPE
+   ClearUnorderedAccessViewFloat(D3D11UnorderedAccessView *pUAV, const FLOAT Values[4])  {
++    LateOther(pUAV, "cleared by unordered access");
+     InvalidateCurrentPass(true);
+     SwitchToComputeEncoder();
+@@ -855,4 +857,5 @@ public:
+         return ClearRenderTargetView(rtv, Color);
+       }
++      LateOther(rtv, "a part is cleared");
+       SettleFormat(rtv->texture_);
+       InvalidateCurrentPass(true);
+@@ -922,4 +925,5 @@ public:
+       InvalidateCurrentPass(true);
+       auto uav = static_cast<D3D11UnorderedAccessView *>(expected.ptr());
++      LateOther(uav, "cleared by unordered access");
+       D3D11_UNORDERED_ACCESS_VIEW_DESC1 desc;
+       uav->GetDesc1(&desc);
+@@ -967,4 +971,5 @@ public:
+         return;
+       }
++      LateOther(srv, "smaller copies are made of it");
+       SettleFormat(srv->texture_);
+       SwitchToBlitEncoder(CommandBufferState::BlitEncoderActive);
+@@ -1367,4 +1372,11 @@ public:
+   }
+ 
++  // FineWine: something else than a draw that the late camera follows reads or writes a texture, or may.
++  template <class View>
++  void LateOther(View *view, const char *why) {
++    if (GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE && device->depthTrace.late.active() && view->texture_)
++      device->depthTrace.late.other(view->texture_->idvSerial, why);
++  }
++
+   void ApplyIdvContact() {
+     if (!device->depthTrace.contact || GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
+@@ -1374,5 +1386,7 @@ public:
+       rs->IsScissorEnabled(), [&](auto color, auto view, auto depth, auto pipeline, auto request) {
+         InvalidateCurrentPass(true);
+-        EmitOP([color, view, depth, pipeline, request, camera = device->depthTrace.camera.view(), moment = device->depthTrace.moment()](ArgumentEncodingContext &ctx) mutable {
++        EmitOP([color, view, depth, pipeline, request, camera = device->depthTrace.camera.view(), moment = device->depthTrace.moment(),
++                late = device->depthTrace.late.begin(device->depthTrace.scene.now, color->idvSerial, color->pixelFormat(), device->depthTrace.camera.view().valid == 1)](ArgumentEncodingContext &ctx) mutable {
++          ctx.late_ = std::move(late);
+           ctx.ssao(color, view, depth, pipeline, request, camera, moment);
+         });
+@@ -2635,4 +2649,5 @@ public:
+           continue;
+         entry.View = pUAV;
++        LateOther(pUAV, "unordered access");
+         if (auto buffer = pUAV->buffer()) {
+           EmitST([=, buffer = std::move(buffer), viewId = pUAV->viewId(), counter = pUAV->counter(),
+@@ -3037,4 +3052,5 @@ public:
+           should_invalidate_pass |= InRenderPass();
+           entry.View = pUAV;
++          LateOther(pUAV, "unordered access");
+           if (auto buffer = pUAV->buffer()) {
+             EmitST([=, buffer = std::move(buffer), viewId = pUAV->viewId(), counter = pUAV->counter(),
+@@ -3750,4 +3766,5 @@ public:
+           continue;
+         entry.SRV = pView;
++        LateOther(pView, "a shader may read the back buffer");
+         SettleFormat(pView->texture_);
+         if (auto buffer = entry.SRV->buffer()) {
+@@ -4375,4 +4392,5 @@ public:
+ 
+     if (auto dst = GetTexture(cmd.pDst)) {
++      if (GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) device->depthTrace.late.other(dst->idvSerial, "written from memory");
+       auto bytes_per_depth_slice = cmd.EffectiveRows * cmd.EffectiveBytesPerRow;
+       auto [staging_buffer, offset] = AllocateStagingBuffer(bytes_per_depth_slice * cmd.DstSize.depth, 16);
+@@ -4426,4 +4444,5 @@ public:
+ 
+     if (auto dst = GetTexture(cmd.pDst)) {
++      if (GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) device->depthTrace.late.other(dst->idvSerial, "written from memory");
+ 
+       SwitchToBlitEncoder(CommandBufferState::UpdateBlitEncoderActive);
+@@ -5072,5 +5091,18 @@ public:
+     InitializeGraphicsPipelineDesc<false>(pipelineDesc);
+ 
++    // FineWine: the interface keeps the share of the scene in the back buffer's alpha, for the late camera.
++    auto own = pipelineDesc.BlendState;
++    const bool changed = GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE && device->depthTrace.late.active() && device->depthTrace.late.pipeline(device, pipelineDesc, state_.OutputMerger);
+     device->CreateGraphicsPipeline(&pipelineDesc, &pipeline);
++    if (changed) {
++      MTL_COMPILED_GRAPHICS_PIPELINE ready{};
++      const bool done = pipeline->GetIsDone();
++      if (done) pipeline->GetPipeline(&ready);
++      if (!ready.PipelineState) { // Then the program's own.
++        device->depthTrace.late.unready(done);
++        pipelineDesc.BlendState = own;
++        device->CreateGraphicsPipeline(&pipelineDesc, &pipeline);
++      }
++    }
+     NoteWait(pipeline);
+     EmitST([pso = std::move(pipeline)](ArgumentEncodingContext& enc) {
+@@ -5205,4 +5237,6 @@ public:
+     if (device->depthTrace.enabled && GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+       device->depthTrace.draw(state_, default_depth_stencil_state, state_.ShaderStages[PipelineStage::Pixel]);
++    if (GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE && device->depthTrace.late.active())
++      device->depthTrace.late.draw(state_.OutputMerger, default_blend_state, status == DrawCallStatus::Ordinary, device->depthTrace.deep);
+     return status;
+   }
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index 69cf5e2..e5f0fe3 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -930,4 +930,5 @@ public:
+       return S_FALSE;
+ 
++    if (auto &texture = static_cast<D3D11ResourceCommon *>(pResource)->texture_; ppSRView && texture) texture->idvViewed = true;
+     return static_cast<D3D11ResourceCommon *>(pResource)->CreateShaderResourceView(pDesc, ppSRView);
+   }
+@@ -944,4 +945,5 @@ public:
+       return S_FALSE;
+ 
++    if (auto &texture = static_cast<D3D11ResourceCommon *>(pResource)->texture_; ppUAView && texture) texture->idvViewed = true;
+     return static_cast<D3D11ResourceCommon *>(pResource)->CreateUnorderedAccessView(pDesc, ppUAView);
+   }
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index 1f63d24..b12511f 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -214,4 +214,11 @@ public:
+   ~MTLD3D11SwapChain() {
+     device_context_->WaitUntilGPUIdle();
++    // FineWine: the late camera's thread must not use the layer any more. Present of another swap chain has the same lock.
++    Rc<LateCamera> late;
++    {
++      std::lock_guard<d3d11_device_mutex> guard(device_->mutex);
++      late = device_->depthTrace.late.take(this);
++    }
++    if (late) late->close();
+     WMT::ReleaseMetalView(native_view_);
+     native_view_ = {};
+@@ -868,4 +875,6 @@ public:
+         device_->GetDXMTDevice().queue().CurrentChunk()->emitcc([](ArgumentEncodingContext &ctx) { ctx.idleScene(); });
+       }
++      if (auto late = device_->depthTrace.late.hidden(this, device_->depthTrace.scene.now)) // FineWine: switched off meanwhile.
++        device_->GetDXMTDevice().queue().CurrentChunk()->emitcc([late](ArgumentEncodingContext &) { late->leave(true); });
+       // flush commands without presenting
+       device_context_->Commit();
+@@ -892,4 +901,6 @@ public:
+     }
+     auto contact = device_->depthTrace.graphicsRequest() & ~255u;
++    LateFrame late;
++    if (device_->depthTrace.contact) device_->depthTrace.late.complete(this, backbuffer_->texture()->idvSerial, backbuffer_->texture()->idvViewed);
+     if (device_->depthTrace.enabled) {
+       auto input = backbuffer_->texture();
+@@ -901,8 +912,14 @@ public:
+                                  output->width(), output->height(), upscaling);
+     }
++    // FineWine: decided by the switches as they are now. The alpha is only free where nobody sees the back buffer again.
++    if (device_->depthTrace.contact) {
++      const bool discards = desc_.SwapEffect == DXGI_SWAP_EFFECT_DISCARD || desc_.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD;
++      late = device_->depthTrace.late.present(this, device_->depthTrace.scene.now, device_->GetMTLDevice(), discards && presenter->lateFits(), [&] { return presenter->openLate(); });
++      presenter->lateSize(late);
++    }
+     if constexpr (EnableMetalFX) {
+       if (upscaling)
+       chunk->emitcc([
+-        this, contact, vsync_duration, backbuffer = backbuffer_->texture(),
++        this, contact, late, vsync_duration, backbuffer = backbuffer_->texture(),
+         sync_state = SyncFrame(++presentation_count_),
+         upscaled = upscaled_backbuffer_->texture(),
+@@ -915,7 +932,8 @@ public:
+         scaler_info.output_width = upscaled->width();
+         scaler_info.output_height = upscaled->height();
++        if (late.show && late.flags & WMTLateFits) ctx.lateShare(backbuffer, late);
+         ctx.upscale(backbuffer, upscaled, scaler, state.metadata.native_level ? 0u : contact);
+         state.metadata.native_level |= 128 | contact;
+-        ctx.present(upscaled, presenter, vsync_duration, state.metadata);
++        ctx.present(upscaled, presenter, vsync_duration, state.metadata, late);
+         ReleaseSemaphore(present_semaphore_, 1, nullptr);
+         this->UpdateStatistics(ctx.queue().statistics, ctx.currentFrameId());
+@@ -924,10 +942,11 @@ public:
+     if (!upscaling) {
+       chunk->emitcc([
+-        this, contact, vsync_duration, state = presenter->synchronizeLayerProperties(),
++        this, contact, late, vsync_duration, state = presenter->synchronizeLayerProperties(),
+         sync_state = SyncFrame(++presentation_count_),
+         backbuffer = backbuffer_->texture()
+       ](ArgumentEncodingContext &ctx) mutable {
+         state.metadata.native_level |= contact;
+-        ctx.present(backbuffer, presenter, vsync_duration, state.metadata);
++        if (late.show && late.flags & WMTLateFits) ctx.lateShare(backbuffer, late);
++        ctx.present(backbuffer, presenter, vsync_duration, state.metadata, late);
+         ReleaseSemaphore(present_semaphore_, 1, nullptr);
+         this->UpdateStatistics(ctx.queue().statistics, ctx.currentFrameId());
+diff --git a/src/dxmt/SsaoPass.hpp b/src/dxmt/SsaoPass.hpp
+index 7c6a393..2ce18c4 100644
+--- a/src/dxmt/SsaoPass.hpp
++++ b/src/dxmt/SsaoPass.hpp
+@@ -6,4 +6,5 @@ struct SsaoData : EncoderData {
+   bool shadow, classic; // Without shadow only external packages that change the picture may run.
+   bool effects;         // The launcher asked for its effects, not only a feature for the scene.
++  Rc<LateCamera> late;  // Keeps this picture, before the interface. Null: nobody does.
+   bool drawn = false;   // Something in this step has updated its fences, so what follows waits for them too.
+   SceneView camera;
+@@ -73,4 +74,5 @@ void ArgumentEncodingContext::ssao(Rc<Texture> &target, uint64_t view, Rc<Textur
+   data->scenery = moment.scenery;
+   data->effects = request != 0;
++  data->late = std::exchange(late_, nullptr);
+   data->shadow = request & (2u << 16);
+   data->classic = request & (1u << 23);
+diff --git a/src/dxmt/dxmt_command.metal b/src/dxmt/dxmt_command.metal
+index 85b7c6d..2733e93 100644
+--- a/src/dxmt/dxmt_command.metal
++++ b/src/dxmt/dxmt_command.metal
+@@ -319,4 +319,6 @@ constexpr sampler gamma_sampler(coord::normalized, filter::linear, address::clam
+ #include "LightShafts.metal"
+ #include "Scenery.metal"
++#include "Late.metal"
++#include "LateShow.metal"
+ #include "Comparison.metal"
+ struct DXMTPresentMetadata {
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 1657e58..bef1352 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -31,4 +31,9 @@ namespace dxmt {
+ 
+ #include "SsaoPass.hpp"
++struct LateShareData : EncoderData {
++  TextureViewRef back;
++  LateFrame late;
++};
++
+ struct CameraData : EncoderData {
+   TextureViewRef depth;
+@@ -561,5 +566,19 @@ ArgumentEncodingContext::resolveTexture(
+ 
+ void
+-ArgumentEncodingContext::present(Rc<Texture> &texture, Rc<Presenter> &presenter, double after, DXMTPresentMetadata metadata) {
++ArgumentEncodingContext::lateShare(Rc<Texture> &back, const LateFrame &late) {
++  assert(!encoder_current);
++  auto data = allocate<LateShareData>();
++  data->type = EncoderType::LateShare;
++  data->id = nextEncoderId();
++  data->fence_wait = {};
++  data->fence_update = {data->id};
++  encoder_current = data;
++  data->back = access(back, back->fullView, ResourceAccess::Read);
++  data->late = late;
++  endPass();
++}
++
++void
++ArgumentEncodingContext::present(Rc<Texture> &texture, Rc<Presenter> &presenter, double after, DXMTPresentMetadata metadata, const LateFrame &late) {
+   assert(!encoder_current);
+   auto encoder_info = allocate<PresentData>();
+@@ -573,4 +592,5 @@ ArgumentEncodingContext::present(Rc<Texture> &texture, Rc<Presenter> &presenter,
+   // FineWine: the scene of this frame. Without a feature that asks, the clocks stop and the memory goes.
+   SceneSwitches::attach(queue_.scene);
++  encoder_info->late = late;
+   encoder_info->scene = scene_.present(queue_.scene->on, queue_.CoherentSeqId());
+   queue_.scene->busy.on = scene_.active();
+@@ -1131,13 +1151,26 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+       tracer_.present(device_, on);
+       auto t0 = clock::now();
+-      auto drawable = data->presenter->encodeCommands(
+-          cmdbuf, data->backbuffer, data->metadata,
+-          [&](WMT::RenderCommandEncoder encoder) {
+-            data->fence_wait.forEach([&](auto id) { encoder.waitForFence(fence_pool_[id], WMTRenderStageFragment); });
+-          },
+-          [&](WMT::RenderCommandEncoder encoder) {
+-            data->fence_update.forEach([&](auto id) { encoder.updateFence(fence_pool_[id], WMTRenderStageFragment); });
+-          }
+-      );
++      auto wait = [&](WMT::RenderCommandEncoder encoder) {
++        data->fence_wait.forEach([&](auto id) { encoder.waitForFence(fence_pool_[id], WMTRenderStageFragment); });
++      };
++      auto update = [&](WMT::RenderCommandEncoder encoder) {
++        data->fence_update.forEach([&](auto id) { encoder.updateFence(fence_pool_[id], WMTRenderStageFragment); });
++      };
++      if (data->late.camera) { // FineWine: the late camera's own thread brings the picture to the display.
++        if (data->late.show && data->presenter->encodeLate(cmdbuf, data->backbuffer, data->metadata, wait, update, data->late, data->after)) {
++          currentFrameStatistics().drawable_blocking_interval += (clock::now() - t0);
++          data->~PresentData();
++          break;
++        }
++        if (!data->late.camera->leave(data->late.close)) { // A late picture may still come. This one would lie between: the next Present asks again.
++          auto pass = cmdbuf.blitCommandEncoder(); // Later passes count on the fences of this step, see Live::change.
++          data->fence_wait.forEach([&](auto id) { pass.waitForFence(fence_pool_[id]); });
++          data->fence_update.forEach([&](auto id) { pass.updateFence(fence_pool_[id]); });
++          pass.endEncoding();
++          data->~PresentData();
++          break;
++        }
++      }
++      auto drawable = data->presenter->encodeCommands(cmdbuf, data->backbuffer, data->metadata, wait, update);
+       auto t1 = clock::now();
+       currentFrameStatistics().drawable_blocking_interval += (t1 - t0);
+@@ -1204,4 +1237,13 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+       break;
+     }
++    case EncoderType::LateShare: {
++      auto data = static_cast<LateShareData *>(current);
++      data->late.camera->share(cmdbuf, data->back.texture(), data->late.flags, [&](auto &&waits, auto &&updates) {
++        data->fence_wait.forEach([&](auto id) { waits(fence_pool_[id]); });
++        data->fence_update.forEach([&](auto id) { updates(fence_pool_[id]); });
++      });
++      data->~LateShareData();
++      break;
++    }
+     case EncoderType::Camera: {
+       auto data = static_cast<CameraData *>(current);
+@@ -1232,4 +1274,9 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+       lighting_.draw(cmdbuf, tracer_, *data, fence_pool_, scenery_.needed(on), queue);
+       live_.change(device_, cmdbuf, *data, fence_pool_);
++      if (data->late && data->scene && data->scene->ease < 3) // FineWine: at 3 the GPU has no time for more pictures.
++        data->late->keep(cmdbuf, data->color.texture(), data->depth.texture(), *data->scene, [&](auto &&waits, auto &&updates) {
++          data->wait(fence_pool_, waits);
++          data->update(fence_pool_, updates);
++        });
+       data->~SsaoData();
+       break;
+@@ -1356,4 +1403,6 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
+   if (former->type == EncoderType::Ssao || latter->type == EncoderType::Ssao)
+     return DXMT_ENCODER_LIST_OP_SYNCHRONIZE;
++  if (former->type == EncoderType::LateShare || latter->type == EncoderType::LateShare)
++    return DXMT_ENCODER_LIST_OP_SYNCHRONIZE;
+   if (former->type == EncoderType::Camera || latter->type == EncoderType::Camera)
+     return DXMT_ENCODER_LIST_OP_SYNCHRONIZE;
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index d05371c..0df21a5 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -40,4 +40,5 @@
+ #include "CameraPass.hpp"
+ #include "SceneLayer.hpp"
++#include "LateLink.hpp"
+ #include "Shadows.hpp"
+ #include "SceneryLayer.hpp"
+@@ -125,4 +126,5 @@ enum class EncoderType {
+   Ssao,
+   Camera,
++  LateShare,
+   SpatialUpscale,
+   SignalEvent,
+@@ -280,4 +282,5 @@ struct PresentData : EncoderData {
+   double after;
+   DXMTPresentMetadata metadata;
++  LateFrame late;
+   SceneFactsRef scene; // FineWine: null unless the scene of this frame was recognised and a feature asked for it.
+ };
+@@ -710,5 +713,7 @@ public:
+   void finishScene(struct SsaoData &data, const SceneView &camera, const SceneMoment &moment);
+   void idleScene();
+-  void present(Rc<Texture> &texture, Rc<Presenter> &presenter, double after, DXMTPresentMetadata metadata);
++  void present(Rc<Texture> &texture, Rc<Presenter> &presenter, double after, DXMTPresentMetadata metadata, const LateFrame &late = {});
++  void lateShare(Rc<Texture> &back, const LateFrame &late);
++  Rc<LateCamera> late_; // FineWine: who keeps the scene of the frame that is being encoded. Null: nobody.
+ 
+   void upscale(Rc<Texture> &texture, Rc<Texture> &upscaled, Rc<SpatialScaler> &scaler, uint32_t graphics = 0);
+diff --git a/src/dxmt/dxmt_presenter.cpp b/src/dxmt/dxmt_presenter.cpp
+index 50b41d7..f1532d5 100644
+--- a/src/dxmt/dxmt_presenter.cpp
++++ b/src/dxmt/dxmt_presenter.cpp
+@@ -167,10 +167,42 @@ Presenter::encodeCommands(
+ ) {
+   auto drawable = layer_.nextDrawable();
++  encodePicture(cmdbuf, drawable.texture(), layer_props_.drawable_width, layer_props_.drawable_height, layer_props_.pixel_format, backbuffer, metadata, wait_fences, update_fences);
++  return drawable;
++}
++
++bool
++Presenter::lateFits() const {
++  auto format = layer_props_.pixel_format;
++  auto space = display_setting_version_ > 0 ? display_colorspace_ : colorspace_;
++  bool hdr = WMT_COLORSPACE_IS_HDR(space);
++  return (format == WMTPixelFormatBGRA8Unorm || format == WMTPixelFormatRGBA8Unorm) && sample_count_ == 1 && !gamma_version_ && !hdr;
++}
++
++bool
++Presenter::encodeLate(
++    WMT::CommandBuffer cmdbuf, WMT::Texture backbuffer, DXMTPresentMetadata metadata,
++    std::function<void(WMT::RenderCommandEncoder)> &&wait_fences,
++    std::function<void(WMT::RenderCommandEncoder)> &&update_fences, const LateFrame &late, double after
++) {
++  auto target = late.camera->target(late.width, late.height, late.format, after);
++  if (!target)
++    return false;
++  encodePicture(cmdbuf, target, late.width, late.height, WMTPixelFormat(late.format), backbuffer, metadata, wait_fences, update_fences);
++  late.camera->submit(cmdbuf, late.flags, late.began, late.drawn, after);
++  return true;
++}
+ 
++void
++Presenter::encodePicture(
++    WMT::CommandBuffer cmdbuf, WMT::Texture target, double width, double height, WMTPixelFormat format,
++    WMT::Texture backbuffer, DXMTPresentMetadata &metadata,
++    std::function<void(WMT::RenderCommandEncoder)> &wait_fences,
++    std::function<void(WMT::RenderCommandEncoder)> &update_fences
++) {
+   WMTRenderPassInfo info;
+   WMT::InitializeRenderPassInfo(info);
+   info.colors[0].load_action = WMTLoadActionDontCare;
+   info.colors[0].store_action = WMTStoreActionStore;
+-  info.colors[0].texture = drawable.texture();
++  info.colors[0].texture = target;
+   auto encoder = cmdbuf.renderCommandEncoder(info);
+   wait_fences(encoder);
+@@ -178,9 +210,5 @@ Presenter::encodeCommands(
+   encoder.setFragmentTexture(gamma_lut_texture_, 1);
+ 
+-  double width = layer_props_.drawable_width;
+-  double height = layer_props_.drawable_height;
+-
+   bool matched = backbuffer.width() == (uint64_t)width && backbuffer.height() == (uint64_t)height;
+-  auto format = layer_props_.pixel_format;
+   bool sdr8 = format == WMTPixelFormatBGRA8Unorm || format == WMTPixelFormatRGBA8Unorm;
+   metadata.native_level = native_.level(metadata.native_level, matched, sdr8, width, height);
+@@ -195,6 +223,4 @@ Presenter::encodeCommands(
+   update_fences(encoder);
+   encoder.endEncoding();
+-
+-  return drawable;
+ }
+ 
+diff --git a/src/dxmt/dxmt_presenter.hpp b/src/dxmt/dxmt_presenter.hpp
+index eb635cd..dfe5eea 100644
+--- a/src/dxmt/dxmt_presenter.hpp
++++ b/src/dxmt/dxmt_presenter.hpp
+@@ -6,4 +6,5 @@
+ #include "winemetal.h"
+ #include "Comparison.hpp"
++#include "LateLink.hpp"
+ #include <atomic>
+ 
+@@ -74,5 +75,24 @@ public:
+   );
+ 
++  // FineWine: the same picture into a texture for the late camera, which shows it. False: there is no room, show it as always.
++  bool encodeLate(
++      WMT::CommandBuffer cmdbuf, WMT::Texture backbuffer, DXMTPresentMetadata metadata,
++      std::function<void(WMT::RenderCommandEncoder)> &&wait_fences,
++      std::function<void(WMT::RenderCommandEncoder)> &&update_fences, const LateFrame &late, double after
++  );
++  Rc<LateCamera> openLate() { return new LateCamera(layer_, device_, lib_.getLibrary()); }
++  bool lateFits() const; // 8 bits, one sample, no gamma ramp and no HDR.
++  // On the program's thread. A later resize changes the layer while this Present may still wait for its turn.
++  void lateSize(LateFrame &late) const {
++    late.width = layer_props_.drawable_width, late.height = layer_props_.drawable_height, late.format = layer_props_.pixel_format;
++  }
++
+ private:
++  void encodePicture(
++      WMT::CommandBuffer cmdbuf, WMT::Texture target, double width, double height, WMTPixelFormat format,
++      WMT::Texture backbuffer, DXMTPresentMetadata &metadata,
++      std::function<void(WMT::RenderCommandEncoder)> &wait_fences,
++      std::function<void(WMT::RenderCommandEncoder)> &update_fences
++  );
+   void buildRenderPipelineState(bool is_pq, bool with_hdr_metadata, bool is_ms, bool gamma_enable);
+ 
+diff --git a/src/dxmt/dxmt_texture.hpp b/src/dxmt/dxmt_texture.hpp
+index fd3623b..ca5a9e7 100644
+--- a/src/dxmt/dxmt_texture.hpp
++++ b/src/dxmt/dxmt_texture.hpp
+@@ -188,4 +188,5 @@ public:
+   static inline std::atomic_uint64_t idvNextSerial{0};
+   const uint64_t idvSerial = ++idvNextSerial;
++  std::atomic_bool idvViewed{false}; // FineWine: the program has made a view of it for shaders to read or write.
+   void incRef();
+   void decRef();
+diff --git a/src/winemetal/unix/meson.build b/src/winemetal/unix/meson.build
+index 0b60f06..56d96d5 100644
+--- a/src/winemetal/unix/meson.build
++++ b/src/winemetal/unix/meson.build
+@@ -1,4 +1,5 @@
+ winemetal_unix_src = [
+   'winemetal_unix.c',
++  'late.cpp',
+   'cache.c',
+   'scene_tracer.c',
+@@ -39,4 +40,5 @@ shared_library('winemetal', winemetal_unix_src,
+   include_directories : dxmt_include_path,
+   c_args              : ['-ObjC'],
++  cpp_args            : ['-ObjC++', '-fobjc-arc'],
+   link_args           : winemetal_unix_ld_args,
+   native              : true,
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index e1bc293..3868338 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -50,4 +50,5 @@ finewine_upscaling_wanted(void) {
+ #include "finewine_window.h"
+ #include "finewine_shader_activity.h"
++#include "../LateCall.h"
+ 
+ /* FineWine: the overlay while shaders compile (Wine runtime patch 0098). Every DXBC-to-AIR
+@@ -3521,4 +3522,7 @@ _WMTSceneTracer_lights(void *obj) {
+ }
+ 
++/* late.cpp */
++NTSTATUS _WMTLate(void *obj);
++
+ const void *__wine_unix_call_funcs[] = {
+     &_NSObject_retain,
+@@ -3669,4 +3673,5 @@ const void *__wine_unix_call_funcs[] = {
+     &_MTLTexture_getBytes,
+     &_WMTSetShaderCompileThread,
++    [WMT_LATE_CALL] = &_WMTLate, /* its own place, what follows says its own too */
+     [156] = &_WMTSceneSwitch,
+     [164] = &_WMTSceneTracer_create,
+@@ -3827,4 +3832,5 @@ const void *__wine_unix_call_wow64_funcs[] = {
+     &_MTLTexture_getBytes,
+     &_WMTSetShaderCompileThread,
++    [WMT_LATE_CALL] = &_WMTLate, /* its own place, what follows says its own too */
+     [156] = &_WMTSceneSwitch,
+     [164] = &_WMTSceneTracer_create,
+diff --git a/src/winemetal/winemetal_thunks.c b/src/winemetal/winemetal_thunks.c
+index 0f1e550..eeca865 100644
+--- a/src/winemetal/winemetal_thunks.c
++++ b/src/winemetal/winemetal_thunks.c
+@@ -6,4 +6,5 @@
+ 
+ #include "winemetal_thunks.h"
++#include "LateCall.h"
+ #include <wineunixlib.h>
+ #include "assert.h"
+@@ -1333,4 +1334,9 @@ MTLTexture_getBytes(
+ }
+ 
++WINEMETAL_API int
++WMTLate(struct WMTLateCallData *call) {
++  return WINE_UNIX_CALL(WMT_LATE_CALL, call);
++}
++
+ WINEMETAL_API void
+ WMTSetShaderCompileThread(void) {

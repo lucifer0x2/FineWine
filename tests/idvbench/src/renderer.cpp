@@ -4,7 +4,7 @@
 static constexpr float nearZ = .3f, farZ = 120, fov = 55*PI/180;
 
 Renderer::Renderer(Gpu &g, bool fullClod) :
-    sceneWidth(g.back.w*11/10), sceneHeight(g.back.h*11/10), post(g, sceneWidth, sceneHeight), gpu(g), hud(g) {
+    sceneWidth(g.back.w*11/10), sceneHeight(g.back.h*11/10), post(g, sceneWidth, sceneHeight), hud(g), gpu(g) {
     clod.load(gpu, "clod.pack", fullClod);
     world.build();
     auto baked = world.bake();
@@ -29,6 +29,7 @@ Renderer::Renderer(Gpu &g, bool fullClod) :
 
     prop = gpu.program("scene.hlsl", "propVS", "propPS", Layout::Prop);
     outline = gpu.program("scene.hlsl", "propVS", "outlinePS", Layout::Prop);
+    still = gpu.program("scene.hlsl", "stillVS", "propPS", Layout::Prop);
     propShadow = gpu.program("scene.hlsl", "propVS", nullptr, Layout::Prop);
     clodProgram = gpu.program("scene.hlsl", "clodVS", "clodPS", Layout::Clod);
     clodShadow = gpu.program("scene.hlsl", "clodVS", nullptr, Layout::Clod);
@@ -82,7 +83,7 @@ void Renderer::shadows(const Moment &moment, const FrameConstants &frame) {
         if (i.kind == Ground || length(i.center - moment.target) > 17 + i.radius) continue;
         drawModel(world.models[i.kind], i.world, i.tint, {}, false);
     }
-    for (int d = 0; d < 5; ++d) drawDoll(moment.dolls[d], d == 4, moment.time, {}, false);
+    for (int d = 0; figureShadows && d < 5; ++d) if (d != without) drawDoll(moment.dolls[d], d == 4, moment.time, {}, false);
     bindMesh(clod.vertices, clod.indices, 48);
     gpu.use(clodShadow);
     ObjectConstants object{scale({World::clodScale,World::clodScale,World::clodScale}), {1,1,1,0}, {}};
@@ -110,14 +111,15 @@ void Renderer::opaque(const Moment &moment, const Mat &viewProj) {
     gpu.state(Blend::Off, Depth::Write, Cull::Back);
     gpu.use(prop);
     bindMesh(vertices, indices, sizeof(Vertex));
-    for (int d = 0; d < 5; ++d) drawDoll(moment.dolls[d], d == 4, moment.time, {0,0,.9f,0}, true);
+    for (int d = 0; figures && d < 5; ++d) if (d != without) drawDoll(moment.dolls[d], d == 4, moment.time, {0,0,.9f,0}, true);
+    if (plain) gpu.use(still);
     for (auto &i : world.instances)
         if (visible(viewProj, i.center, i.radius)) drawModel(world.models[i.kind], i.world, i.tint, {0,0,.10f,0}, true);
 
     // Inverted hulls for the characters and interactive props.
     gpu.use(outline);
     gpu.state(Blend::Off, Depth::Write, Cull::Front);
-    for (int d = 0; d < 5; ++d) drawDoll(moment.dolls[d], d == 4, moment.time, {0,.0022f,0,0}, false);
+    for (int d = 0; figures && d < 5; ++d) if (d != without) drawDoll(moment.dolls[d], d == 4, moment.time, {0,.0022f,0,0}, false);
     for (auto &i : world.instances)
         if ((i.kind == Decoder || i.kind == Chair || i.kind == Crate || i.kind == Barrel) && visible(viewProj, i.center, i.radius))
             drawModel(world.models[i.kind], i.world, i.tint, {0,.0015f,0,0}, false);
@@ -194,6 +196,6 @@ void Renderer::render(const Moment &m, bool showHud, GpuTimer *timer) {
     mark("mist");
     post.finish(scene, z);
     mark("post");
-    if (showHud) hud.draw(m);
+    if (showHud) hud.draw(interfaceOf ? *interfaceOf : m);
     mark("hud");
 }

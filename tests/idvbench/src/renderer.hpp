@@ -26,18 +26,22 @@ public:
     Renderer(Gpu &gpu, bool fullClod);
     void render(const Moment &moment, bool hud, GpuTimer *timer);
     const Image &depth() const { return z; }
+    bool figures = true, figureShadows = true; // the second in the benchmark's own shadow map
+    int without = -1;                          // a figure that is not there at all
+    bool plain = false; // What stands still is drawn without bones in the vertex shader.
     Post post;
     World world;
     Clod clod;
+    Hud hud;
+    const Moment *interfaceOf = nullptr; // Null: the interface belongs to the frame like everything else.
 
 private:
     struct Surface { Image albedo, normal, surface; };
     Gpu &gpu;
-    Hud hud;
     Image shadow, scene, z, light;
     Surface surfaces[MaterialCount];
     ID3D11Buffer *vertices, *indices, *frameBuffer, *objectBuffer, *boneBuffer;
-    Program prop, outline, clodProgram, sky, card, propShadow, clodShadow;
+    Program prop, outline, still, clodProgram, sky, card, propShadow, clodShadow;
 
     void bindMesh(ID3D11Buffer *vb, ID3D11Buffer *ib, UINT stride);
     void drawModel(const Model &model, const Mat &at, V3 tint, V4 options, bool materials);

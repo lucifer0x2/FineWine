@@ -24,7 +24,7 @@ void Gpu::open(HWND hwnd, UINT w, UINT h) {
     sd.BufferDesc.Width = w;
     sd.BufferDesc.Height = h;
     sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT | (readable ? DXGI_USAGE_SHADER_INPUT : 0);
     sd.SampleDesc.Count = 1;
     sd.Windowed = TRUE;
     sd.OutputWindow = hwnd;
@@ -52,12 +52,12 @@ void Gpu::open(HWND hwnd, UINT w, UINT h) {
 }
 
 void Gpu::createStates() {
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         D3D11_BLEND_DESC d{};
         auto &t = d.RenderTarget[0];
         t.BlendEnable = i != 0;
-        t.SrcBlend = i == 1 ? D3D11_BLEND_SRC_ALPHA : i == 2 ? D3D11_BLEND_ONE : D3D11_BLEND_ZERO;
-        t.DestBlend = i == 1 ? D3D11_BLEND_INV_SRC_ALPHA : i == 2 ? D3D11_BLEND_ONE : D3D11_BLEND_SRC_COLOR;
+        t.SrcBlend = i == 4 ? D3D11_BLEND_DEST_ALPHA : i == 1 ? D3D11_BLEND_SRC_ALPHA : i == 2 ? D3D11_BLEND_ONE : D3D11_BLEND_ZERO;
+        t.DestBlend = i == 4 ? D3D11_BLEND_ZERO : i == 1 ? D3D11_BLEND_INV_SRC_ALPHA : i == 2 ? D3D11_BLEND_ONE : D3D11_BLEND_SRC_COLOR;
         t.SrcBlendAlpha = D3D11_BLEND_ZERO;
         t.DestBlendAlpha = D3D11_BLEND_ONE;
         t.BlendOp = t.BlendOpAlpha = D3D11_BLEND_OP_ADD;
@@ -180,4 +180,41 @@ HRESULT Gpu::present(UINT sync) {
     HRESULT hr = swap->Present(sync, 0);
     checkResult(hr, "Present", __LINE__);
     return hr;
+}
+
+void Gpu::resize(UINT w, UINT h) {
+    ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    back.rtv->Release();
+    back.tex->Release();
+    CHECK(swap->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0));
+    CHECK(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&back.tex));
+    CHECK(dev->CreateRenderTargetView(back.tex, nullptr, &back.rtv));
+    back.w = w;
+    back.h = h;
+}
+
+void Gpu::renew() {
+    DXGI_SWAP_CHAIN_DESC sd;
+    CHECK(swap->GetDesc(&sd));
+    IDXGIFactory *factory;
+    CHECK(swap->GetParent(__uuidof(IDXGIFactory), (void **)&factory));
+    ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    back.rtv->Release();
+    back.tex->Release();
+    swap->Release();
+    ctx->Flush();
+    CHECK(factory->CreateSwapChain(dev, &sd, &swap));
+    factory->Release();
+    CHECK(swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&back.tex));
+    CHECK(dev->CreateRenderTargetView(back.tex, nullptr, &back.rtv));
+}
+
+unsigned long Gpu::close() {
+    ctx->ClearState();
+    back.rtv->Release();
+    back.tex->Release();
+    swap->Release();
+    ctx->Flush();
+    dev->AddRef();
+    return dev->Release();
 }

@@ -18,9 +18,33 @@ python3 -I -B tests/check-idvbench.py   # host only, no Wine
 |---|---|
 | `bench` | Fixed 600-frame timeline, three runs. Writes `results.json` and `frames.csv`. |
 | `view` | Same scene, live. Drag to orbit, wheel to zoom, Space pauses, H toggles the HUD, R resets, Escape quits. |
-| `capture N` | Frame N as `frame.png` with linear depth in `depth.f32`. `N.5` renders the true in-between frame for Frame Generation. |
+| `capture N` | Frame N as `frame.png` with linear depth in `depth.f32`. `N.5` renders the true in-between frame for Frame Generation. `--lead K` shows the K frames before it first, so that whatever follows the camera or the figures has seen them move. |
+| `hold N` | Plays the timeline up to frame N at 60 FPS and rests on it. `--last F` shows F in its place, `--hud-at F` draws the interface of F, `--no-figures` leaves out the characters, but not their shadows. |
 
 `--monitor N` puts the window on another display (0 is the primary). `bench` and `capture` never take the keyboard focus, and prefix setup opens no window. `--pace 60` (default) uses vsync on a 60 Hz display and a timer elsewhere. `--pace free` removes the limit. Other options: `--clod full`, `--size WxH`, `--runs N`, `--no-hud`, `--passes`.
+
+For the [effects for the scene](../../scripts/identityv/README.md#effects-for-the-scene-of-a-game) of the renderer. They are locked, see there: these options change what the benchmark draws, not what the renderer adds. Whoever opens the lock for a run has to know that it can freeze the whole Mac.
+
+| Option | |
+|---|---|
+| `--no-figures` | Leaves the five figures out of the picture, their shadows stay |
+| `--figure-shadows off` | Leaves the figures out of the benchmark's own shadow map, so that those of the renderer can be seen alone |
+| `--without N` | Figure N, 0 to 4, is not in the scene at all |
+| `--place N X Z` | Figure N stands there instead. May be given for several |
+| `--props plain` | What stands still is drawn with a vertex shader that knows no bones, as most games do. The picture is the same. Without it almost nothing can be proven to be scenery |
+
+### Late camera
+
+**These tests can freeze the whole Mac.** They need a runtime built with `--scene`, and end at once unless the caller has opened the lock, see "Locked" in [scripts/identityv/README.md](../../scripts/identityv/README.md#locked). `python3 tests/idvbench/late/late.py RUNTIME off REFERENCE | interface REFERENCE | light | picture | pace | mouse raw | mouse poll | mouse other | mouse off | stops | switch | whole | trouble` tries the renderer's late camera ([scripts/identityv/README.md](../../scripts/identityv/README.md)) and says for each demand whether it is met.
+
+- **picture**: the late picture half a frame after frame N against the true one, at the size of the display. The characters are told from the background by the depth with and without them.
+- **off** compares `frame.rgba`, all four channels. `frame.bmp` is for people and says 255 for every alpha.
+- **interface**: `--interface light|alpha|read|part|depth|view|window` adds what a program may do with its back buffer ([hud_extra.cpp](src/hud_extra.cpp)), `--interface-from N` only later. The colors have to be those of the reference, and the log has to give the reason why there is no late camera.
+- **stops**: the benchmark rests on a frame in the middle of a fast turn. The picture has to go back to that frame within a few refreshes, and then nothing may be drawn.
+- **switch** runs a second time with a thread that needs 80 ms for every 20th picture (`DXMT_IDV_LATE_SLOW`), so that frames of the program have to be left out while the layer goes back.
+- **light**: a cross that only adds light has to stand still while the scene turns behind it.
+- **mouse**: `bench --mouse raw|poll` starts a thread that moves a scripted hand with `SendInput`, 250 times a second. Its place is a function of time ([hand.hpp](src/hand.hpp)), so the camera a picture should show is known. The benchmark reads it once a frame as raw input or as the pointer's place. An unseen window is in front inside Wine, because Wine gives raw input only while some window is.
+- **trouble**: `bench --trouble` resizes, drags, minimises, hides and covers its window, and makes another swap chain. `--whole` puts it over the whole display.
 
 The first run of a runtime prepares a clean prefix in `build/idvbench/prefix.*` (about 20 s, 1 GB). A runtime that was built again in the same place gets a new one, because a prefix has its own copy of FEX. Each run works in its own APFS clone under `build/idvbench/run.*`, which is kept. Remove old ones of both by hand.
 

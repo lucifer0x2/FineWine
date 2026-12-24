@@ -2,16 +2,20 @@
 # Build a separate ARM64X D3D11 variant from a completed Task 003 tree.
 set -euo pipefail
 umask 077
+trap 'echo "render/build.sh stopped at line $LINENO" >&2' ERR
 render="$(cd -P "$(dirname "$0")" && pwd)"
 REPO="$(cd -P "$render/../../.." && pwd)"
 test "$(uname -m)" = arm64
-timing=false
+timing=false scene=false
 if [[ $# = 2 && "$2" = --timing ]]; then
   timing=true
   set -- "$1" --graphics
+elif [[ $# = 2 && "$2" = --scene ]]; then
+  scene=true
+  set -- "$1" --graphics
 fi
 [[ $# = 1 || ( $# = 2 && ( "$2" = --depth || "$2" = --super || "$2" = --flow || "$2" = --ssao || "$2" = --graphics ) ) ]] || {
-  echo "Pass one completed Task 003 build directory and optionally --depth, --super, --flow, --ssao, --graphics or --timing." >&2; exit 2
+  echo "Pass one completed Task 003 build directory and optionally --depth, --super, --flow, --ssao, --graphics, --timing or --scene." >&2; exit 2
 }
 variant="${2:-}"
 if [[ "$variant" = --ssao || "${2:-}" = --graphics ]]; then variant=--flow; fi
@@ -75,6 +79,26 @@ if [[ "${2:-}" = --graphics ]]; then
   for patch in "${patches[@]}"; do
     git -C "$work/src" apply "$render/$patch.patch"
   done
+  # The effects for the scene of the game, in this order. LOCKED, they can freeze the whole Mac: ../README.md, "Locked".
+  if "$scene"; then
+    cp "$render"/Scene{Ability,Busy,Choice,Cost,Entries,Epoch,Facts,Layer,Load,Settings,Switch}.hpp "$render"/Character{Cast,Draw,Group,Pass,Range,Reader,Refusal,Room,Shader,Stage,Steady,Turns,Verdict,Watch}.hpp "$render"/Character.metal "$target/"
+    git -C "$work/src" apply "$render/scene-base.patch"
+    cp "$render"/{SceneTracer.hpp,CasterPick.hpp,Shadows.hpp,SunFinder.hpp,OwnShadows.hpp,Tracer.metal,Shadows.metal} "$target/"
+    cp "$render"/SunTrace.hpp "$work/src/src/d3d11/"
+    cp "$render"/scene_tracer.h "$work/src/src/winemetal/"
+    cp "$render"/{scene_tracer.c,scene_bodies.c,scene_tracer_private.h,shadow_tracer.c} "$work/src/src/winemetal/unix/"
+    git -C "$work/src" apply "$render/character-shadows.patch"
+    cp "$render"/{Lighting.hpp,SceneryPlan.hpp,SceneryWatch.hpp,SceneryLayer.hpp,Lighting.metal,LampLight.metal,LightShafts.metal,Scenery.metal} "$target/"
+    cp "$render"/{light_tracer,light_part,lamp_finder,scenery,scenery_chunks,scenery_store}.h "$work/src/src/winemetal/"
+    cp "$render"/{light_tracer,light_part,lamp_finder,scenery,scenery_chunks,scenery_store}.c "$work/src/src/winemetal/unix/"
+    git -C "$work/src" apply "$render/realistic-lighting.patch"
+    cp "$render"/Late{Interface,Blend,Proof}.hpp "$work/src/src/d3d11/"
+    cp "$render"/LateLink.hpp "$render"/Late{,Show}.metal "$target/"
+    cp "$render"/LateCall.h "$work/src/src/winemetal/"
+    cp "$render"/Late{Math,Clock,Ring,Arm,Mouse,Hand,Aim,Warper,Timer,Handover,Presenter,Probe}.hpp "$work/src/src/winemetal/unix/"
+    cp "$render"/LateNative.cpp "$work/src/src/winemetal/unix/late.cpp"
+    git -C "$work/src" apply "$render/late-camera.patch"
+  fi
   if "$timing"; then
     cp "$render"/Timing.hpp "$work/src/src/d3d11/"
     git -C "$work/src" apply "$render/timing.patch"
@@ -96,9 +120,25 @@ meson compile -C obj -j 8
 meson install -C obj
 BUILD
 cp -cR "$base/finewine-runtime" Runtime
+python3 -I -B "$REPO/scripts/identityv/verify.py" Runtime # Before the first change: no link in it leads back into the base.
 dll=Runtime/lib/dxmt/aarch64-windows/d3d11.dll
 cp stage/aarch64-windows/d3d11.dll "$dll"
 cmp "$dll" stage/aarch64-windows/d3d11.dll
+if "$scene"; then
+  # The scene layer needs its own Metal bridge: both halves have to be from this build. As in scripts/build-dxmt.sh, install.
+  unix=Runtime/lib/wine/aarch64-unix/winemetal.so
+  cp stage/aarch64-windows/winemetal.dll Runtime/lib/wine/aarch64-windows/winemetal.dll
+  cp stage/aarch64-unix/winemetal.so "$unix"
+  install_name_tool -add_rpath @loader_path/../.. "$unix"
+  codesign --force --sign - "$unix"
+  codesign --verify --strict "$unix"
+  cmp stage/aarch64-windows/winemetal.dll Runtime/lib/wine/aarch64-windows/winemetal.dll
+  test "$(otool -l "$unix" | grep -c 'path @loader_path/../.. ')" = 1
+  LC_ALL=C grep -aq 'Picture Effects' Runtime/lib/wine/aarch64-unix/winemac.so ||
+    echo "The Mac driver of this base has no View > Picture Effects (runtime patch 0176): only the settings file will switch the effects for the scene, once they are unlocked." >&2
+  LC_ALL=C grep -aq finewine_mouse_look Runtime/lib/wine/aarch64-unix/win32u.so ||
+    echo "The win32u of this base does not know the mouse early (runtime patch 0177): late_mouse will do nothing, once it is unlocked." >&2
+fi
 LC_ALL=C grep -aq 'IDV_NATIVE_RENDER' "$dll"
 plutil -insert graphics.dxmt.nativeControl -string v1 Runtime/runtime.json
 plutil -replace id -string finewine-12.0-rc1-idv-9548c1c9b04b-native-v1 Runtime/runtime.json
@@ -127,6 +167,19 @@ elif [[ "$variant" = --super || "$variant" = --flow ]]; then
     LC_ALL=C grep -aq 'IDV effects: ' "$dll"
     LC_ALL=C grep -aq 'DXMT_IDV_MATERIAL' "$dll"
     LC_ALL=C grep -aq 'DXMT_IDV_PIPELINES' "$dll"
+    if "$scene"; then
+      LC_ALL=C grep -aq 'IDV Scene' "$dll"
+      LC_ALL=C grep -aq 'IDV Shadows' "$dll"
+      LC_ALL=C grep -aq 'IDV Lighting' "$dll"
+      LC_ALL=C grep -aq idv_character_motion "$dll"
+      LC_ALL=C grep -aq idv_late_show "$dll"
+      LC_ALL=C grep -aq finewine_mouse_look "$unix"
+      LC_ALL=C grep -aq finewine.scene.is "$unix"
+      LC_ALL=C grep -aq freezes-the-mac "$dll"
+      LC_ALL=C grep -aq freezes-the-mac "$unix"
+    elif LC_ALL=C grep -aq 'IDV Scene' "$dll"; then
+      echo "The effects for the scene are in a build that did not ask for them" >&2; exit 1
+    fi
     plutil -insert graphics.dxmt.nativeGraphics -string v1 Runtime/runtime.json
     plutil -insert graphics.dxmt.nativeDetail -string v1 Runtime/runtime.json
     plutil -insert graphics.dxmt.shadowSelection -string v1 Runtime/runtime.json

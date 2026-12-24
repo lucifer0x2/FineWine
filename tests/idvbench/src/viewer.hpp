@@ -1,4 +1,5 @@
 #pragma once
+#include "hand.hpp"
 #include "timeline.hpp"
 #include <windows.h>
 
@@ -8,7 +9,8 @@ public:
     HWND window = nullptr;
     bool hud = true, paused = false;
     int refresh = 0;             // of the chosen display, in Hz
-    void open(int width, int height, int monitor, bool activate);
+    Hand hand;
+    void open(int width, int height, int monitor, bool activate, bool whole);
     bool pump();                 // false once the window closed
     void apply(Moment &moment);  // add the user's orbit and zoom
 

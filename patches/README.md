@@ -536,6 +536,8 @@ Doc numbers below refer to [`docs/project-information/`](../docs/project-informa
 | `0173` | server: save changes below keys that were created by their full path or loaded, and keys that only have volatile subkeys; a load that fails leaves no key | FineWine |
 | `0174` | server: end calls that a killed thread was executing for another process (`VirtualProtectEx` never returned) | FineWine |
 | `0175` | server: a longer queue for the ports of new processes (many programs started at once on a busy Mac hung the prefix) | FineWine |
+| `0176` | winemac: View > Picture Effects switches what DXMT can add to the scene of a game | FineWine |
+| `0177` | win32u: the mouse movement that Wine has received and the program has not read yet, for DXMT's late camera | FineWine |
 
 Not in the folder: `0089` (never used), `0104` and `0125` (dropped, upstream in Wine 12).
 
@@ -1378,6 +1380,21 @@ input-method ones:
   their two messages waited for good, and so did the prefix. Seen without help in 4 of 92 runs under load,
   and in every run with a pause of 20 ms between the messages, never after. Now it takes 1024, the most
   an ordinary user may set. Test: `tests/runtime/start-together.c`.
+- `0176-winemac-picture-effects-of-dxmt-in-the-view-menu.patch`: the submenu View > Picture Effects with a switch
+  for each effect that DXMT has for the scene of a game ([scripts/identityv](../scripts/identityv/README.md),
+  "Effects for the scene of a game"), and a strength for most. Control-Command-K and Control-Command-L for the
+  first two. DXMT and the driver talk through the states of two Darwin notifications with the process id in
+  their names, as for MetalFX (`0040`). A program without such effects has no such submenu, and
+  while the effects are locked no program has it. Test: `tests/check-identityv-characters.py`.
+- `0177-win32u-the-mouse-movement-a-renderer-may-know-early.patch`: while somebody asks, win32u keeps the last
+  1,024 mouse movements of this process, from the Mac driver and its own `SendInput`, with two times: their
+  message's, and the counter when they came in, since the driver's event times may be up to 16 ms early for a
+  whole session. And up to which time the program has read them. `finewine_mouse_look` hands out what is new to
+  the native half of winemetal. Noting begins with the first look and ends a second after the last one. 24 KB in
+  the process, no lock where input passes. Input is not added, changed or held back. Tests:
+  `tests/check-identityv-late-input.py` compiles the ring (`finewine_mouse.h`), `tests/idvbench/late/late.py
+  RUNTIME mouse raw`, `mouse poll` and `mouse other` run through Wine. These
+  can freeze the Mac and do nothing while the late camera is locked. Nobody asks for the mouse then either.
 
 Dropped in the move to Wine 12.0-rc1 because upstream has them (doc 54): `0104` (msi: x64 custom
 actions in an x64/ARM64EC custom action server on ARM64; upstream a1e2ee08) and `0125` (win32u:

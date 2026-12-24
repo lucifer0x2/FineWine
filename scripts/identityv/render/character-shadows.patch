@@ -1,0 +1,390 @@
+d3d11, dxmt, winemetal: shadows of a game's characters by hardware rays (FineWine)
+
+SceneTracer.hpp turns the characters that scene-base.patch hands over into triangles for
+everything that traces, and Shadows.hpp draws their shadows on the finished picture of the
+scene, before the material package and NNAO. The work is done on the Mac side of the bridge,
+in unix/scene_tracer.c, scene_bodies.c and shadow_tracer.c, behind four new calls.
+SunTrace.hpp reads the direction to the sun out of the constants of the pixel shaders, and
+sees of which characters the game draws the shadow itself.
+
+With every switch that traces off, a draw looks at one flag, a frame at a few numbers, and
+the first Present tells the switches what this Mac can do. Memory and pipelines go with the
+first Present after the switch. SceneCharacter gets a number that holds from frame to frame,
+for the instances of a draw too.
+
+Tests: tests/check-identityv-shadows.py, tests/check-identityv-sun.py.
+
+diff --git a/src/d3d11/DepthTrace.hpp b/src/d3d11/DepthTrace.hpp
+index c9ad028..5f5e3f9 100644
+--- a/src/d3d11/DepthTrace.hpp
++++ b/src/d3d11/DepthTrace.hpp
+@@ -16,4 +16,5 @@
+ #endif
+ #include "SceneSwitch.hpp"
++#include "SunTrace.hpp"
+ #include "CharacterWatch.hpp"
+ #include "SceneEpoch.hpp"
+@@ -88,4 +89,5 @@ public:
+     SceneCost::Timer timer(SceneCost::Game);
+     characters.finish(out, std::exchange(other, false));
++    if (scene.now.tracers()) sun.finish(camera.view(), out);
+     return out;
+   }
+@@ -151,4 +153,6 @@ public:
+         full(e, e.width, e.height) && camera.shows(e.depth);
+     drawn = e.depth;
++    if (inScene && scene.now.tracers()) sun.draw(ps, camera, e.reads);
++    inShadow = !inScene && !e.color && e.write && !staged && !lists && !dropped && unmatched < 3 && (scene.now.active() & SceneSwitches::Shadows);
+ #if __has_include("CameraTrace.hpp")
+     if (e.write && e.format == 45 && camera.on()) {
+@@ -168,4 +172,6 @@ public:
+   SceneSwitches scene;
+   CharacterWatch characters;
++  SunTrace sun;
++  bool inShadow = false; // The last draw had no color, and the shadows want to know whose it was.
+   bool staged = false, inScene = false; // The scene of this frame has been handed over. The last draw was a part of it.
+   uint64_t drawn = 0, composed = 0;     // The depth of the last draw, and the one that the composite reads.
+@@ -188,4 +194,5 @@ public:
+       if (before && !camera.on()) camera.rest();
+       unmatched = staged ? 0 : unmatched+1;
++      sun.next(scene.now.tracers());
+     }
+     staged = inScene = false;
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 4dc7e9d..c9d9982 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -1339,4 +1339,10 @@ public:
+     if (GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return; // What follows belongs to the thread of that one.
+     auto &trace = device->depthTrace;
++    if (trace.inShadow) {
++      SceneCost::Timer timer(SceneCost::Game);
++      if (draw.indexBytes) draw.indexBytes = state_.InputAssembler.IndexBufferFormat == DXGI_FORMAT_R32_UINT ? 4 : 2;
++      if (auto shader = state_.ShaderStages[PipelineStage::Vertex].Shader.ptr()) trace.sun.cast(*shader->GetManagedShader(), trace.drawn, [&] { return trace.characters.who(state_, draw); });
++      return;
++    }
+     if (!trace.inScene || cmdbuf_state != CommandBufferState::RenderPipelineReady) return;
+     if (state_.ShaderStages[PipelineStage::Geometry].Shader || state_.StreamOutput.Targets.any_bound()) return;
+diff --git a/src/dxmt/CharacterDraw.hpp b/src/dxmt/CharacterDraw.hpp
+index d924452..878253e 100644
+--- a/src/dxmt/CharacterDraw.hpp
++++ b/src/dxmt/CharacterDraw.hpp
+@@ -44,4 +44,6 @@ struct SceneMoment {
+   float light[3]{};               // Towards the sun, for SceneFacts. character-shadows.patch fills it in.
+   bool lightKnown = false;
++  int up = 1;
++  std::vector<uint64_t> drawn;    // Shapes of characters whose shadow the game draws itself, in order.
+ };
+ 
+diff --git a/src/dxmt/SceneSettings.hpp b/src/dxmt/SceneSettings.hpp
+index 8c98cd2..528e50f 100644
+--- a/src/dxmt/SceneSettings.hpp
++++ b/src/dxmt/SceneSettings.hpp
+@@ -52,9 +52,11 @@ struct SceneSettings {
+   struct Feature { const char *name; bool SceneSettings::*on; const char *amount; int SceneSettings::*strength; };
+   static const Feature table[5];
+ 
+-  bool characters() const; // Whether anybody needs the scene at all.
++  unsigned active() const; // The features that are on and have a strength, as bits in this order.
++  bool characters() const { return active(); } // Whether anybody needs the scene at all.
++  bool tracers() const { return active() & ~2u; } // Whether anybody needs rays: all but the late camera.
+   bool motion() const { return late; }
+-  bool scenery() const { return reflections || lamps || shafts; } // Whether anybody needs the things that stand still.
++  bool scenery() const { return active() & ~3u; } // Whether anybody needs the things that stand still.
+ 
+   static SceneSettings parse(std::string_view text) {
+     SceneSettings out;
+@@ -86,9 +88,10 @@ inline const SceneSettings::Feature SceneSettings::table[5] = {
+     {"lamps", &SceneSettings::lamps, "glow", &SceneSettings::glow},
+     {"shafts", &SceneSettings::shafts, "haze", &SceneSettings::haze},
+ };
+-inline bool SceneSettings::characters() const {
+-  for (auto &f : table) if (this->*f.on) return true;
+-  return false;
++inline unsigned SceneSettings::active() const {
++  unsigned out = 0;
++  for (unsigned i = 0; i < std::size(table); ++i) if (this->*table[i].on && (!table[i].strength || this->*table[i].strength > 0)) out |= 1u << i;
++  return out;
+ }
+ 
+ } // namespace dxmt
+diff --git a/src/dxmt/SceneEntries.hpp b/src/dxmt/SceneEntries.hpp
+index 75cc02e..6011cfe 100644
+--- a/src/dxmt/SceneEntries.hpp
++++ b/src/dxmt/SceneEntries.hpp
+@@ -117,6 +117,9 @@ inline void SceneLayer::entries(Frame &f, const SceneMoment &moment) {
+       out.shape = c.draw.shape;
+       out.matched = !!old;
+-      out.visible = std::binary_search(visible.begin(), visible.end(), c.id - i);
+-      f.ids.push_back(c.id - i);
++      out.id = casterId(c.id, c.draw.mesh, c.draw.instances, i);
++      out.drawn = std::binary_search(moment.drawn.begin(), moment.drawn.end(), c.draw.shape);
++      out.biased = c.draw.tolerance > 1e-5f; // Only a depth bias makes it so wide.
++      out.visible = std::binary_search(visible.begin(), visible.end(), out.id);
++      f.ids.push_back(out.id);
+       stage.seen()[f.list.size()-1] = 0;
+       *entry++ = {stage.address + out.nowOffset, old ? f.stageBefore->address + out.beforeOffset : 0, uint32_t(!!old), c.draw.tolerance, out.first, out.vertices};
+diff --git a/src/dxmt/SceneFacts.hpp b/src/dxmt/SceneFacts.hpp
+index bc8857c..4e42838 100644
+--- a/src/dxmt/SceneFacts.hpp
++++ b/src/dxmt/SceneFacts.hpp
+@@ -30,4 +30,7 @@ struct SceneCharacter {
+                         // may have different ones, and nothing proves that two people never share one: compare places too.
+   uint64_t shape = 0;   // Index buffer, range and first vertex buffer: the same in every pass, see CharacterWatch::who.
++  uint32_t id = 0;      // The same for the same thing in the next frame, see casterId().
++  bool drawn = false;   // The game draws the shadow that the sun makes of it.
++  bool biased = false;  // Drawn with a depth bias, so its depth is not that of its triangles.
+   bool matched = false; // `before` belongs to the same thing. Else it is null.
+   bool visible = false; // One of its pixels was in the picture, in the newest frame whose result is known. See `seen`.
+@@ -47,4 +50,5 @@ struct SceneFacts {
+   float light[3]{};                  // Towards the sun, in the game's world.
+   bool lightKnown = false;
++  int up = 1;                        // The axis of the game's world that points up, 0 to 2.
+   uint64_t frame = 0;                // Counts the frames that were shown.
+   uint64_t generation = 0;           // Another number after a cut, a pause, a new depth texture or work of the GPU that failed:
+diff --git a/src/dxmt/SceneLayer.hpp b/src/dxmt/SceneLayer.hpp
+index 6e79e77..17dd134 100644
+--- a/src/dxmt/SceneLayer.hpp
++++ b/src/dxmt/SceneLayer.hpp
+@@ -6,4 +6,5 @@
+ // The memory comes back into use only when the GPU is done with it.
+ #pragma once
++#include "CasterPick.hpp"
+ #include "CharacterDraw.hpp"
+ #include "CharacterGroup.hpp"
+@@ -147,4 +148,5 @@ public:
+     std::copy_n(moment.light, 3, f->light);
+     f->lightKnown = moment.lightKnown;
++    f->up = moment.up;
+     f->width = w, f->height = h;
+     f->frame = moment.frame, f->seconds = moment.seconds;
+diff --git a/src/dxmt/SceneSwitch.hpp b/src/dxmt/SceneSwitch.hpp
+index 9ebf736..9cb056b 100644
+--- a/src/dxmt/SceneSwitch.hpp
++++ b/src/dxmt/SceneSwitch.hpp
+@@ -127,5 +127,5 @@ public:
+       next = choice.now(device->now());
+     }
+-    device->on.store(SceneChoice::bits(next), std::memory_order_relaxed);
++    device->on.store(next.active(), std::memory_order_relaxed);
+     if (next == now) return;
+     now = next;
+diff --git a/src/dxmt/SsaoPass.hpp b/src/dxmt/SsaoPass.hpp
+index dfa85cb..ea3bb4e 100644
+--- a/src/dxmt/SsaoPass.hpp
++++ b/src/dxmt/SsaoPass.hpp
+@@ -48,4 +48,6 @@ void ArgumentEncodingContext::idleScene() {
+   queue_.scene->busy.on = scene_.active();
+   // FineWine: the parts that end a frame come here.
++  shadows_.present(tracer_, on);
++  tracer_.present(device_, on);
+ }
+ 
+diff --git a/src/dxmt/dxmt_command.metal b/src/dxmt/dxmt_command.metal
+index 1bc8f50..54fed1b 100644
+--- a/src/dxmt/dxmt_command.metal
++++ b/src/dxmt/dxmt_command.metal
+@@ -313,4 +313,6 @@ constexpr sampler gamma_sampler(coord::normalized, filter::linear, address::clam
+ #include "Camera.metal"
+ #include "Character.metal"
++#include "Tracer.metal"
++#include "Shadows.metal"
+ #include "Comparison.metal"
+ struct DXMTPresentMetadata {
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 314f951..0ea8728 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -1126,4 +1126,6 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+       data->metadata.native_level |= live_.encoded;
+       live_.encoded = 0;
++      shadows_.present(tracer_, on);
++      tracer_.present(device_, on);
+       auto t0 = clock::now();
+       auto drawable = data->presenter->encodeCommands(
+@@ -1217,4 +1219,6 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+       }
+       // FineWine: the parts that need data->scene come here, on the bare picture of the scene.
++      tracer_.begin(device_, lib.getLibrary(), cmdbuf, *data, fence_pool_, on);
++      shadows_.draw(cmdbuf, tracer_, *data, fence_pool_, on);
+       live_.material(device_, cmdbuf, *data, fence_pool_);
+       if (data->shadow && data->classic) {
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index e19339e..b774046 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -40,4 +40,5 @@
+ #include "CameraPass.hpp"
+ #include "SceneLayer.hpp"
++#include "Shadows.hpp"
+ 
+ #define DXMT_IMPLEMENT_ME __builtin_unreachable();
+@@ -894,4 +895,6 @@ private:
+   LiveGraphics live_;
+   SceneLayer scene_;
++  SceneTracer tracer_;
++  CharacterShadows shadows_;
+ 
+ public:
+diff --git a/src/winemetal/unix/meson.build b/src/winemetal/unix/meson.build
+index 3f20c2b..6691f86 100644
+--- a/src/winemetal/unix/meson.build
++++ b/src/winemetal/unix/meson.build
+@@ -2,4 +2,7 @@ winemetal_unix_src = [
+   'winemetal_unix.c',
+   'cache.c',
++  'scene_tracer.c',
++  'scene_bodies.c',
++  'shadow_tracer.c',
+ ]
+ 
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+index 3326bef..78cf0b7 100644
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -3477,4 +3477,33 @@ _WMTSceneSwitch(void *obj) {
+ }
+ 
++/* FineWine: scene_tracer.c and shadow_tracer.c. Fixed places in the tables, after everything of DXMT's own. */
++static NTSTATUS
++_WMTSceneTracer_create(void *obj) {
++  struct unixcall_wmtscenetracer_create *params = obj;
++  params->ret = (obj_handle_t)fw_tracer_create((id<MTLDevice>)params->device, (id<MTLLibrary>)params->library);
++  return STATUS_SUCCESS;
++}
++
++static NTSTATUS
++_WMTSceneTracer_begin(void *obj) {
++  struct unixcall_wmtscenetracer_encode *params = obj;
++  params->ret = fw_tracer_encode((FWSceneTracer *)params->tracer, (id<MTLCommandBuffer>)params->cmdbuf, WMT_HOSTPTR(params->frame.ptr));
++  return STATUS_SUCCESS;
++}
++
++static NTSTATUS
++_WMTSceneTracer_shadows(void *obj) {
++  struct unixcall_wmtscenetracer_encode *params = obj;
++  params->ret = fw_shadow_encode((FWSceneTracer *)params->tracer, (id<MTLCommandBuffer>)params->cmdbuf, WMT_HOSTPTR(params->frame.ptr));
++  return STATUS_SUCCESS;
++}
++
++static NTSTATUS
++_WMTSceneTracer_drop(void *obj) {
++  struct unixcall_wmtscenetracer_drop *params = obj;
++  fw_tracer_drop((FWSceneTracer *)params->tracer, params->slot);
++  return STATUS_SUCCESS;
++}
++
+ const void *__wine_unix_call_funcs[] = {
+     &_NSObject_retain,
+@@ -3626,4 +3655,8 @@ const void *__wine_unix_call_funcs[] = {
+     &_WMTSetShaderCompileThread,
+     [156] = &_WMTSceneSwitch,
++    [164] = &_WMTSceneTracer_create,
++    [165] = &_WMTSceneTracer_begin,
++    [166] = &_WMTSceneTracer_shadows,
++    [167] = &_WMTSceneTracer_drop,
+ };
+ 
+@@ -3778,4 +3811,8 @@ const void *__wine_unix_call_wow64_funcs[] = {
+     &_WMTSetShaderCompileThread,
+     [156] = &_WMTSceneSwitch,
++    [164] = &_WMTSceneTracer_create,
++    [165] = &_WMTSceneTracer_begin,
++    [166] = &_WMTSceneTracer_shadows,
++    [167] = &_WMTSceneTracer_drop,
+ };
+ #endif
+diff --git a/src/winemetal/winemetal.h b/src/winemetal/winemetal.h
+index 6187311..67bf4e5 100644
+--- a/src/winemetal/winemetal.h
++++ b/src/winemetal/winemetal.h
+@@ -2160,3 +2160,14 @@ WINEMETAL_API void WMTSetShaderCompileThread(void);
+ WINEMETAL_API uint64_t WMTSceneSwitch(uint64_t state);
+ 
++
++/* FineWine: the scene of a frame for hardware rays, unix/scene_tracer.c. The tracer is an object, 0 if the
++ * GPU cannot trace rays. `begin` makes the structures once a frame: 1, 0 if there is nothing to trace or the
++ * pipelines still compile, below 0 if it never will. `shadows` returns 0 if it left the picture as it was.
++ * `drop` gives back what a feature has made in its slot (fw_tracer_part). */
++#include "scene_tracer.h"
++WINEMETAL_API obj_handle_t WMTSceneTracer_create(obj_handle_t device, obj_handle_t library);
++WINEMETAL_API int WMTSceneTracer_begin(obj_handle_t tracer, obj_handle_t cmdbuf, const struct fw_tracer_begin *frame);
++WINEMETAL_API int WMTSceneTracer_shadows(obj_handle_t tracer, obj_handle_t cmdbuf, const struct fw_shadow_frame *frame);
++WINEMETAL_API void WMTSceneTracer_drop(obj_handle_t tracer, uint32_t slot);
++
+ #endif
+\ No newline at end of file
+diff --git a/src/winemetal/winemetal_thunks.c b/src/winemetal/winemetal_thunks.c
+index 5f83ce7..c7c3511 100644
+--- a/src/winemetal/winemetal_thunks.c
++++ b/src/winemetal/winemetal_thunks.c
+@@ -1347,2 +1347,42 @@ WMTSceneSwitch(uint64_t state) {
+   return params.ret;
+ }
++
++WINEMETAL_API obj_handle_t
++WMTSceneTracer_create(obj_handle_t device, obj_handle_t library) {
++  struct unixcall_wmtscenetracer_create params;
++  params.device = device;
++  params.library = library;
++  params.ret = 0;
++  UNIX_CALL(164, &params);
++  return params.ret;
++}
++
++WINEMETAL_API int
++WMTSceneTracer_begin(obj_handle_t tracer, obj_handle_t cmdbuf, const struct fw_tracer_begin *frame) {
++  struct unixcall_wmtscenetracer_encode params;
++  params.tracer = tracer;
++  params.cmdbuf = cmdbuf;
++  WMT_MEMPTR_SET(params.frame, frame);
++  params.ret = 0;
++  UNIX_CALL(165, &params);
++  return params.ret;
++}
++
++WINEMETAL_API int
++WMTSceneTracer_shadows(obj_handle_t tracer, obj_handle_t cmdbuf, const struct fw_shadow_frame *frame) {
++  struct unixcall_wmtscenetracer_encode params;
++  params.tracer = tracer;
++  params.cmdbuf = cmdbuf;
++  WMT_MEMPTR_SET(params.frame, frame);
++  params.ret = 0;
++  UNIX_CALL(166, &params);
++  return params.ret;
++}
++
++WINEMETAL_API void
++WMTSceneTracer_drop(obj_handle_t tracer, uint32_t slot) {
++  struct unixcall_wmtscenetracer_drop params;
++  params.tracer = tracer;
++  params.slot = slot;
++  UNIX_CALL(167, &params);
++}
+diff --git a/src/winemetal/winemetal_thunks.h b/src/winemetal/winemetal_thunks.h
+index 37645c9..f89485f 100644
+--- a/src/winemetal/winemetal_thunks.h
++++ b/src/winemetal/winemetal_thunks.h
+@@ -436,4 +436,22 @@ struct unixcall_mtldevice_newicb {
+ };
+ 
++struct unixcall_wmtscenetracer_create {
++  obj_handle_t device;
++  obj_handle_t library;
++  obj_handle_t ret;
++};
++
++struct unixcall_wmtscenetracer_drop {
++  obj_handle_t tracer;
++  uint32_t slot;
++};
++
++struct unixcall_wmtscenetracer_encode { /* begin, shadows */
++  obj_handle_t tracer;
++  obj_handle_t cmdbuf;
++  struct WMTConstMemoryPointer frame;
++  int32_t ret;
++};
++
+ #pragma pack(pop)
+ 

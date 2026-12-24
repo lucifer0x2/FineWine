@@ -10,8 +10,8 @@ double milliseconds() {
     return 1000.*double(t.QuadPart)/double(f.QuadPart);
 }
 
-Pacer::Pacer(bool free, int refresh) : free(free), vsync(!free && refresh >= 59 && refresh <= 61) {
-    if (free || vsync) return;
+Pacer::Pacer(Pace pace, int refresh) : free(pace == Pace::Free), interval(free ? 0 : pace == Pace::Display ? UINT(refresh/60. + .5) : refresh >= 59 && refresh <= 61) {
+    if (free || interval) return;
     timer = CreateWaitableTimerA(nullptr, TRUE, nullptr);
     if (!timer) fail("Cannot create the pacing timer");
 }

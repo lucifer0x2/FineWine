@@ -31,12 +31,15 @@ LRESULT CALLBACK Viewer::procedure(HWND window, UINT message, WPARAM w, LPARAM l
         if (w == 'H') self->hud = !self->hud;
         if (w == 'R') self->yaw = self->pitch = 0, self->zoom = 1;
         return 0;
+    case WM_INPUT:
+        self->hand.input(l);
+        return DefWindowProcA(window, message, w, l);
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
     return DefWindowProcA(window, message, w, l);
 }
 
-struct Display { RECT area; int refresh; bool primary; };
+struct Display { RECT area, whole; int refresh; bool primary; };
 
 static BOOL CALLBACK collect(HMONITOR monitor, HDC, RECT *, LPARAM out) {
     MONITORINFOEXA info{};
@@ -46,13 +49,13 @@ static BOOL CALLBACK collect(HMONITOR monitor, HDC, RECT *, LPARAM out) {
     if (GetMonitorInfoA(monitor, &info) && EnumDisplaySettingsA(info.szDevice, ENUM_CURRENT_SETTINGS, &mode)) {
         auto &all = *reinterpret_cast<std::vector<Display> *>(out);
         const bool primary = info.dwFlags & MONITORINFOF_PRIMARY;
-        all.insert(primary ? all.begin() : all.end(), {info.rcWork, int(mode.dmDisplayFrequency), primary});
+        all.insert(primary ? all.begin() : all.end(), {info.rcWork, info.rcMonitor, int(mode.dmDisplayFrequency), primary});
     }
     return TRUE;
 }
 
 // Benchmarks never take the keyboard focus. Only the interactive mode does.
-void Viewer::open(int width, int height, int monitor, bool activate) {
+void Viewer::open(int width, int height, int monitor, bool activate, bool whole) {
     SetProcessDPIAware();
     WNDCLASSA c{};
     c.lpfnWndProc = procedure;
@@ -75,6 +78,11 @@ void Viewer::open(int width, int height, int monitor, bool activate) {
            area.left, area.top, refresh);
     window = CreateWindowExA(activate ? 0 : WS_EX_NOACTIVATE, c.lpszClassName, "FineWine render benchmark", style,
                              x, y, w, h, nullptr, nullptr, c.hInstance, nullptr);
+    if (window && whole) {
+        const RECT &m = displays[size_t(monitor)].whole;
+        SetWindowLongA(window, GWL_STYLE, LONG(WS_POPUP));
+        SetWindowPos(window, HWND_TOPMOST, m.left, m.top, m.right-m.left, m.bottom-m.top, SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
     if (!window) fail("Cannot create the window");
     SetWindowLongPtrA(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
     ShowWindow(window, activate ? SW_SHOW : SW_SHOWNOACTIVATE);

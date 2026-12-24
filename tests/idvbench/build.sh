@@ -13,7 +13,7 @@ if [[ ! -f build/terrain/clod.pack || -n "$(find tests/terrain -name '*.swift' -
 fi
 export ZIG_GLOBAL_CACHE_DIR="$out/zig-global" ZIG_LOCAL_CACHE_DIR="$out/zig-local" TMPDIR="$out"
 zig c++ -target x86_64-windows-gnu -std=c++20 -O2 -s -Wall -Wextra -Werror tests/idvbench/src/*.cpp \
-    -o "$out/obj/idvbench.exe" -ld3d11 -ldxgi -ldxguid -luuid -ld3dcompiler_47 -luser32 -lgdi32
+    -o "$out/obj/idvbench.exe" -ld3d11 -ldxgi -ldxguid -luuid -ld3dcompiler_47 -luser32 -lgdi32 -lwinmm
 files=(idvbench.exe clod.pack LICENSE README.md shaders/{common,scene,post,hud}.hlsl)
 cp "$out/obj/idvbench.exe" build/terrain/clod.pack LICENSE tests/idvbench/README.md "$package/"
 cp tests/idvbench/shaders/*.hlsl "$package/shaders/"

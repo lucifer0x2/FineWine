@@ -18,3 +18,4 @@ patcher-app/.swiftpm/
 finewine-app/.build/
 finewine-app/build/
 finewine-app/.swiftpm/
+__pycache__/

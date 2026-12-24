@@ -114,4 +114,5 @@ void Hud::draw(const Moment &m) {
     write(Prompt, w/2-84, h-54, .52f, dim);
     shape(110, h-110, 74, 74, {.6f,.6f,.66f,.35f}, {1,3,1,0});
     shape(110+22*std::sin(m.time*1.3f), h-126, 28, 28, {.8f,.8f,.84f,.45f}, {0,27,1,0});
+    more();
 }
