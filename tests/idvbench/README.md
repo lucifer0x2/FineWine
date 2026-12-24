@@ -22,9 +22,9 @@ python3 -I -B tests/check-idvbench.py   # host only, no Wine
 
 `--monitor N` puts the window on another display (0 is the primary). `bench` and `capture` never take the keyboard focus, and prefix setup opens no window. `--pace 60` (default) uses vsync on a 60 Hz display and a timer elsewhere. `--pace free` removes the limit. Other options: `--clod full`, `--size WxH`, `--runs N`, `--no-hud`, `--passes`.
 
-The first run of a runtime prepares a clean prefix in `build/idvbench/prefix.*` (about 20 s, 1 GB). Each run works in its own APFS clone under `build/idvbench/run.*`, which is kept. Remove old ones by hand.
+The first run of a runtime prepares a clean prefix in `build/idvbench/prefix.*` (about 20 s, 1 GB). A runtime that was built again in the same place gets a new one, because a prefix has its own copy of FEX. Each run works in its own APFS clone under `build/idvbench/run.*`, which is kept. Remove old ones of both by hand.
 
-`--effects` needs the v4 graphics runtime (`scripts/identityv/render/build.sh BASE --graphics`, staged as `build/identityv-graphics/Runtime`) and stops on any other runtime.
+`--effects` needs the v4 graphics runtime (`scripts/identityv/render/build.sh BASE --graphics`, staged as `build/identityv-graphics/Runtime`) and stops on any other runtime. A run fails unless the renderer's last `IDV Comparison` line reports every effect as requested, `off` included: SUPER with its strength and split, `NNAO=active` or `SSAO=active`, `Anime4K=3d` or `aa`, `Detail=active`, and nothing else on. Anime4K needs `--scale 2x`. External packages are left out, because one in place of NNAO also reports `NNAO=active`. A run at 2x fails too when DXMT made no MetalFX scaler.
 
 ## What matches the game, and what is assumed
 
@@ -43,7 +43,7 @@ The game's CPU load, streaming, network and anti-cheat are not simulated. Use th
 
 ## Checks
 
-Each run records its real D3D11 state and replays it on the host through the unmodified `SsaoMatch.hpp` and `DepthTrace.hpp` (profile name v3 changed to v4, as `live.patch` does). The replay uses stand-ins for DXMT's types, so it proves the matching rules accept this frame, not that an effect draws correctly.
+Each run records its real D3D11 state and replays it on the host through the unmodified `SsaoMatch.hpp` and `DepthTrace.hpp` (profile name v3 changed to v4, as `live.patch` does). The replay uses stand-ins for DXMT's types, so it proves the matching rules accept this frame, not that an effect draws correctly. `tests/check-identityv-render.py` checks on the host what `run.sh` accepts as proof of an effect.
 
 ## Measurements on 2026-12-22
 

@@ -17,14 +17,14 @@ class CameraTrace {
   const std::string setting = env::getEnvVar("DXMT_IDV_CAMERA");
   const bool log = !setting.empty(), asked = !env::getEnvVar("DXMT_IDV_MATERIAL").empty();
   const double metre = units(env::getEnvVar("DXMT_IDV_METRE"));
-  struct Patch { const void *memory; std::vector<char> data; };
+  struct Patch { uint64_t renames; std::vector<char> data; };
   struct Sent { int slot; uint64_t seq; unsigned search, chosen, known; bool end; };
   struct Past { std::array<Finder::Camera, Finder::choices> cameras; uint64_t frame = 0; };
 
   Finder finder;
   camera::Check check;
   std::shared_ptr<camera::Probe> probe;
-  std::unordered_map<const void *, Patch> patches; // Contents that only the GPU has, see patch().
+  std::unordered_map<uint64_t, Patch> patches; // By serial: contents that only the GPU has, see patch().
   std::array<uint64_t, 4> scenes{}; // Depth textures that matched lately.
   std::deque<Sent> sent;
   std::array<Past, 2> past, kept;   // This frame and the one before. The same for the one whose depth the GPU still has.
@@ -52,8 +52,9 @@ class CameraTrace {
     if (!allocation || !allocation->mappedMemory(0)) return nullptr;
     auto memory = static_cast<const char *>(dynamic->immediateMappedMemory());
     if (patches.empty()) return memory;
-    auto i = patches.find(dynamic.ptr());
-    return i != patches.end() && i->second.memory == memory ? i->second.data.data() : memory;
+    // An address proves nothing: after a rename, or in a new buffer, the same one holds something else.
+    auto i = patches.find(dynamic->serial);
+    return i != patches.end() && i->second.renames == dynamic->renames() ? i->second.data.data() : memory;
   }
 
   void line(const Finder::Camera &c, double now) {
@@ -153,10 +154,10 @@ public:
     auto now = contents(dynamic);
     if (!now || length > 65536 || offset+bytes > length) return;
     if (!std::exchange(partly, true)) say([] { return "IDV camera: constant buffers are also changed in parts"; });
-    if (patches.size() > 256) patches.clear();
-    Patch next{dynamic->immediateMappedMemory(), {now, now+length}};
+    Patch next{dynamic->renames(), {now, now+length}};
     std::memcpy(next.data.data()+offset, data, bytes);
-    patches[dynamic.ptr()] = std::move(next);
+    if (patches.size() > 256) patches.clear(); // Not earlier, `now` may lie in one of them.
+    patches[dynamic->serial] = std::move(next);
   }
 
   // A draw that writes depth. Only the textures that turned out to be the scene count.

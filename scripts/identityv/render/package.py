@@ -185,6 +185,14 @@ def runtime_manifest(runtime, kind=None):
     return path, data
 
 
+def destination(runtime, kind):
+    """The folder for a package. A link on the way leads out of this runtime, in a copied one into the original."""
+    for part in (place(kind), *place(kind).parents):
+        if (runtime / part).is_symlink():
+            refuse(f"{part} is a link")
+    return runtime / place(kind)
+
+
 def save(path, data):
     fresh = path.with_name("runtime.json.new")
     fresh.write_text(json.dumps(data, separators=(",", ":")))
@@ -195,7 +203,7 @@ def stage(package, runtime, private=False, system=None):
     system = system or tuple(int(x) for x in platform.mac_ver()[0].split("."))
     raw, files, version, kind = load(package, private, system)
     path, data = runtime_manifest(runtime, kind)
-    folder = runtime / place(kind)
+    folder = destination(runtime, kind)
     folder.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder.parent, prefix=".package.") as work:
         fresh = Path(work) / "new"
@@ -214,15 +222,16 @@ def stage(package, runtime, private=False, system=None):
 
 def remove(runtime, kinds=KINDS):
     path, data = runtime_manifest(runtime)
+    folders = [destination(runtime, kind) for kind in kinds]
     environment = data.get("environment", {})
     for kind in kinds:
         environment.pop(variable(kind), None)
     if not any(variable(kind) in environment for kind in KINDS):
         environment.pop("DXMT_IDV_CONTROL", None)
     save(path, data)
-    for kind in kinds:
-        if (runtime / place(kind)).exists():
-            shutil.rmtree(runtime / place(kind))
+    for folder in folders:
+        if folder.exists():
+            shutil.rmtree(folder)
 
 
 def main(arguments):

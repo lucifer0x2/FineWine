@@ -100,3 +100,52 @@
 +  void camera(Rc<Texture> &depth, camera::Job &&job);
    void present(Rc<Texture> &texture, Rc<Presenter> &presenter, double after, DXMTPresentMetadata metadata);
  
+--- a/src/dxmt/dxmt_dynamic.cpp
++++ b/src/dxmt/dxmt_dynamic.cpp
+@@ -3,6 +3,9 @@
+ 
+ namespace dxmt {
++static std::atomic<uint64_t> dynamic_buffers = {0u};
++
+ DynamicBuffer::DynamicBuffer(Buffer *buffer, Flags<BufferAllocationFlag> flags) :
+     buffer(buffer),
++    serial(++dynamic_buffers),
+     flags_(flags),
+     name_(buffer->current()) {}
+@@ -46,4 +49,5 @@ DynamicBuffer::updateImmediateName(uint64_t current_seq_id, Rc<BufferAllocation>
+     fifo.push(QueueEntry{.allocation = std::move(name_), .will_free_at = current_seq_id});
+   name_ = std::move(allocation);
++  ++renames_;
+   name_suballocation_ = suballocation;
+   owned_by_command_list_ = owned_by_command_list;
+@@ -66,4 +70,5 @@ uint32_t
+ DynamicBuffer::nextSuballocation() {
+   if (name_->hasSuballocatoin(name_suballocation_ + 1)) {
++    ++renames_;
+     return ++name_suballocation_;
+   }
+--- a/src/dxmt/dxmt_dynamic.hpp
++++ b/src/dxmt/dxmt_dynamic.hpp
+@@ -31,4 +31,10 @@ public:
+   }
+ 
++  // FineWine: counts how often this buffer got other memory, or another part of it. The memory may be one it had before.
++  uint64_t
++  renames() {
++    return renames_;
++  }
++
+   DynamicBuffer(Buffer *buffer, Flags<BufferAllocationFlag> flags);
+ 
+@@ -42,4 +48,5 @@ public:
+    */
+   Buffer *buffer;
++  const uint64_t serial; // FineWine: never used again, unlike the address of this object.
+ 
+ private:
+@@ -50,4 +57,5 @@ private:
+   Rc<BufferAllocation> name_;
+   uint32_t name_suballocation_ = 0;
++  uint64_t renames_ = 0;
+   bool owned_by_command_list_ = false;
+ };

@@ -54,7 +54,7 @@ python3 -I -B scripts/identityv/render/package.py /path/to/package "$runtime"   
 python3 -I -B scripts/identityv/render/package.py --remove "$runtime" [occlusion|picture|material]
 ```
 
-[package.py](render/package.py) checks the format, the macOS version, both SHA-256 values and the range of every number. It copies the files into `share/finewine/idv-occlusion`, `idv-picture` or `idv-material` of that private runtime together with a flat index, and names them in `runtime.json`, which the launcher passes on. It refuses applications, other profiles, and packages for private use without `--private`. [PackageIndex.hpp](render/PackageIndex.hpp) checks sizes, ranges and a sum of every file again inside the renderer. [Effects.hpp](render/Effects.hpp) loads in the background and [Package.hpp](render/Package.hpp) runs the passes.
+[package.py](render/package.py) checks the format, the macOS version, both SHA-256 values and the range of every number. It copies the files into `share/finewine/idv-occlusion`, `idv-picture` or `idv-material` of that private runtime together with a flat index, and names them in `runtime.json`, which the launcher passes on. It refuses applications, other profiles, packages for private use without `--private`, and a runtime in which the way to that folder is a link, because it may lead into the runtime this one was copied from. [PackageIndex.hpp](render/PackageIndex.hpp) checks sizes, ranges and a sum of every file again inside the renderer. [Effects.hpp](render/Effects.hpp) loads in the background and [Package.hpp](render/Package.hpp) runs the passes.
 
 The NNAO switch and its strength control the occlusion package. The other two run whenever SUPER is on and the depth matches, also without a shadow method. Strength scales them too, and the split view leaves the left half alone. The order in a frame is material, occlusion or NNAO, picture, SUPER, and any of them may be missing. Without a package, while it loads, or after any refusal the frame looks as before, and the log receives one line with the reason. The status in the launcher knows only NNAO.
 
@@ -87,7 +87,7 @@ A material package lays its pattern out in the world, so it needs the camera of 
 
 On a frame without a camera that may be used, the package is left out, and it comes in again over 0.3 s. A cut is no such frame. Without `DXMT_IDV_MATERIAL` and `DXMT_IDV_CAMERA` nothing of the camera code runs. A refused package ends it too.
 
-[CameraFinder.hpp](render/CameraFinder.hpp) looks at the constant buffers that the vertex stage sees in the draws that write the scene's depth, as the CPU wrote them. It knows matrices by their numbers: rows or columns, one matrix or projection and view, their inverses, or the matrix of an object together with its world matrix. The one that most draws share is the camera. It remembers where that was, reads it again every frame and searches anew when it is gone. Matrices of objects are compared within one frame and then forgotten. What cannot be the scene's camera is not considered:
+[CameraFinder.hpp](render/CameraFinder.hpp) looks at the constant buffers that the vertex stage sees in the draws that write the scene's depth, as the CPU wrote them. Where the game replaces a part of one, [CameraTrace.hpp](render/CameraTrace.hpp) keeps a copy with that part, until the buffer gets new contents. It knows matrices by their numbers: rows or columns, one matrix or projection and view, their inverses, or the matrix of an object together with its world matrix. The one that most draws share is the camera. It remembers where that was, reads it again every frame and searches anew when it is gone. Matrices of objects are compared within one frame and then forgotten. What cannot be the scene's camera is not considered:
 
 - another width to height than the picture,
 - depth that runs against the depth test of the scene,
@@ -168,7 +168,7 @@ IDV pipelines: frame of 64 ms, waits in it 10
 IDV pipelines: in 10.0 s 97 built, ... 82 waits, 1290.1 ms, longest 72.0, 58 over 4 ms; 194 shaders, 0 from the database, ...; states 2190.3 ms, 97 compiled by Metal, 0 of them with known shaders, waits for those 0.0 ms; ...
 ```
 
-- A wait is the encoding thread standing still for a pipeline. Waits over 4 ms and frames over 50 ms with a wait in them get a line, everything else is in the sums every ten seconds.
+- A wait is an encoding thread standing still for a pipeline. Every device has one, and each wait counts with its own length. The waits in a frame are the time in which any of them stood still, counted once. Waits over 4 ms and frames over 50 ms with a wait in them get a line, everything else is in the sums every ten seconds.
 - `in the queue` is the time before a worker took a task. A pipeline can queue twice, the second time when its shaders are ready.
 - `from the database` are shaders translated in an earlier session. `compiled by Metal` are pipeline states that took over 5 ms. From Metal's own cache one takes 2 ms at most.
 - `with known shaders` are those that Metal compiled although every shader was in the database: a known shader in a new state, or a function that Metal's cache has lost. That happens after an update of macOS, and when two processes of one name run at once. The second one writes `functions1.*` beside `functions.*`, and a later start does not read it.

@@ -32,7 +32,8 @@ class PipelineTally {
     unsigned built = 0, failed = 0, shaders = 0, stored = 0, waits = 0, slow = 0, frames = 0, late = 0, compiled = 0, again = 0, tasks = 0;
     double read = 0, translate = 0, library = 0, function = 0, state = 0, waited = 0, longest = 0, delay = 0, slowest = 0, lateTime = 0, lateWait = 0, againWait = 0, queued = 0, longestQueued = 0;
   } window, total;
-  double begin = -1, waitBegin = -1, waitedAll = 0, lastFrame = -1, lastWaited = 0;
+  unsigned waiting = 0; // Every device has an encoding thread of its own, so several can wait at once.
+  double begin = -1, waitBegin = 0, waitedAll = 0, lastFrame = -1, lastWaited = 0; // Time in which any of them waited, counted once.
 
   template<class... A> static std::string line(const char *format, A... a) {
     char out[640];
@@ -96,12 +97,11 @@ public:
       w.slowest = std::max(w.slowest, now-p.needed);
     });
   }
-  void beginWait(double now) { waitBegin = now; }
-  // Returns a line for a long wait.
-  std::string endWait(const void *id, double now) {
-    const double time = now-waitBegin, begun = waitBegin;
-    waitBegin = -1;
-    waitedAll += time;
+  void beginWait(double now) { if (!waiting++) waitBegin = now; }
+  // `begun` is what this caller gave to beginWait(). Returns a line for a long wait.
+  std::string endWait(const void *id, double begun, double now) {
+    const double time = now-begun;
+    if (!--waiting) waitedAll += now-waitBegin;
     const auto &p = pipelines[id];
     both([&](Window &w) {
       if (p.again) w.againWait += time;
@@ -133,7 +133,7 @@ public:
 
   // One presented frame. Returns a line for a long one in which the encoding thread waited.
   std::string frame(double now) {
-    const double waited = waitedAll+(waitBegin < 0 ? 0 : now-waitBegin), time = now-lastFrame, part = waited-lastWaited;
+    const double waited = waitedAll+(waiting ? now-waitBegin : 0), time = now-lastFrame, part = waited-lastWaited;
     const bool first = lastFrame < 0;
     lastFrame = now;
     lastWaited = waited;

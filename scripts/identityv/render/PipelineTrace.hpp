@@ -100,13 +100,14 @@ public:
       block();
       return;
     }
+    double begun;
     {
       std::lock_guard<dxmt::mutex> lock(get().mutex);
-      get().tally.beginWait(now());
+      get().tally.beginWait(begun = now());
     }
     block();
     std::lock_guard<dxmt::mutex> lock(get().mutex);
-    say(get().tally.endWait(id, now()));
+    say(get().tally.endWait(id, begun, now()));
   }
 
   static void frame() {

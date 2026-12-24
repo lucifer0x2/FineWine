@@ -265,6 +265,27 @@ class Staging(unittest.TestCase):
         (self.runtime / "runtime.json").write_text(json.dumps(self.original))
         self.refused("cannot take a package")
 
+    def test_links_into_another_runtime_are_refused(self):
+        """A copied runtime whose folder is a link to that of the original, which must not change."""
+        package.stage(self.source, self.runtime, system=SYSTEM)
+        copied = self.runtime.with_name("Copy")
+        place = package.place("occlusion")
+        kept = {p: p.read_bytes() for p in self.runtime.rglob("*") if p.is_file()}
+        for link in (place, *place.parents[:-1]):
+            for target in (self.runtime / link, self.runtime / "nothing"):  # A link to nothing is refused too.
+                with self.subTest(link=str(link), target=target.name):
+                    (copied / link).parent.mkdir(parents=True)
+                    shutil.copy(self.runtime / "runtime.json", copied)
+                    (copied / link).symlink_to(target)
+                    settings = (copied / "runtime.json").read_bytes()
+                    for change in (lambda: package.stage(self.source, copied, system=SYSTEM), lambda: package.remove(copied), lambda: package.remove(copied, ["occlusion"])):
+                        with self.assertRaisesRegex(ValueError, "is a link"):
+                            change()
+                    self.assertEqual({p: p.read_bytes() for p in self.runtime.rglob("*") if p.is_file()}, kept)
+                    self.assertEqual((copied / "runtime.json").read_bytes(), settings)
+                    self.assertTrue((copied / link).is_symlink())
+                shutil.rmtree(copied)
+
     def test_renderer_refuses_damage_after_staging(self):
         place = self.runtime / OCCLUSION
         self.assertEqual(self.probe(), "no index")

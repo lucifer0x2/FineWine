@@ -9,13 +9,16 @@ RENDERER = Path(__file__).resolve().parents[1] / "scripts/identityv/render"
 # Each argument is one event: s=need shader, S=shader done, p=need pipeline, P=pipeline done, w=wait begins, W=wait ends, f=frame,
 # q=task goes into the queue, Q=a worker takes it.
 # q:ID:TIME  Q:ID:TIME  s:ID:TIME  S:ID:stored|new:READ:TRANSLATE:LIBRARY:FUNCTION  p:ID:TIME  P:ID:STATE:TIME:SHADER+SHADER  w:TIME  W:ID:TIME  f:TIME
+# w:TIME:THREAD and W:ID:TIME:THREAD tell the waits of two encoding threads apart.
 PROBE = r"""
 #include "PipelineTally.hpp"
 #include <cstdlib>
+#include <map>
 #include <sstream>
 static const void *id(const std::string &s) { return reinterpret_cast<const void *>(size_t(std::atoi(s.c_str()))); }
 int main(int count, char **a) {
   dxmt::PipelineTally t;
+  std::map<std::string, double> begun;
   auto say = [](const std::string &s) { if (!s.empty()) puts(s.c_str()); };
   for (int i = 1; i < count; ++i) {
     std::vector<std::string> v;
@@ -29,8 +32,8 @@ int main(int count, char **a) {
     case 'Q': t.started(id(v[1]), n(2)); break;
     case 'p': t.needPipeline(id(v[1]), "render", n(2)); break;
     case 'P': { std::vector<const void *> uses; std::stringstream list(v[4]); for (std::string s; std::getline(list, s, '+');) uses.push_back(id(s)); t.gotPipeline(id(v[1]), uses, n(2), true, n(3)); break; }
-    case 'w': t.beginWait(n(1)); break;
-    case 'W': say(t.endWait(id(v[1]), n(2))); break;
+    case 'w': v.resize(3); t.beginWait(begun[v[2]] = n(1)); break;
+    case 'W': v.resize(4); say(t.endWait(id(v[1]), begun[v[3]], n(2))); break;
     case 'f': say(t.frame(n(1))); say(t.summary(n(1))); break;
     }
   }
@@ -112,6 +115,15 @@ class Pipelines(unittest.TestCase):
     def test_a_wait_over_two_frames_is_split(self):
         lines = self.probe("f:0", "w:10", "f:100", "W:9:160", "f:200")
         self.assertEqual([line for line in lines if line.startswith("frame")], ["frame of 100 ms, waits in it 90", "frame of 100 ms, waits in it 60"])
+
+    def test_two_devices_wait_at_once(self):
+        """Each wait has its own length. A frame counts the time in which any thread waited, so never more than it took itself."""
+        lines = self.probe("f:0", "w:10:a", "w:111:b", "W:8:134:b", "f:140", "W:9:150:a", "f:200")
+        self.assertEqual([self.numbers(line, r"^waited ([\d.]+) ms")[0] for line in lines if line.startswith("waited")], [23, 140])
+        self.assertEqual([line for line in lines if line.startswith("frame")], ["frame of 140 ms, waits in it 130", "frame of 60 ms, waits in it 10"])
+        self.assertEqual(self.numbers(lines[-1], r"(\d+) waits, ([\d.]+) ms, longest ([\d.]+)"), (2, 163, 140))
+        lines = self.probe("f:0", "w:10:a", "w:20:b", "W:8:50:a", "W:9:90:b", "f:100")
+        self.assertIn("frame of 100 ms, waits in it 80", lines)
 
     def test_one_line_in_ten_seconds_and_none_for_nothing(self):
         frames = [f"f:{t}" for t in range(0, 45000, 20)]

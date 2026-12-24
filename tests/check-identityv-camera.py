@@ -1,12 +1,14 @@
 """The search for the camera on made-up constant buffers, the sums of its check, the rule that says when a package may use it,
-and the numbers a package gets. Host only, no Wine, no GPU."""
+the contents of changed buffers and the numbers a package gets. Host only, no Wine, no GPU."""
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 RENDERER = Path(__file__).resolve().parents[1] / "scripts/identityv/render"
+STAND_INS = Path(__file__).resolve().parent / "idvbench/match"
 # find KIND OPTIONS...: 40 frames of a turning camera with 60 draws each. Prints the search and the worst errors. With `resting`
 # the camera never moves, and `blind` keeps from the search which way depth runs.
 PROBE = r"""
@@ -285,6 +287,101 @@ int main(int, char **a) {
 }
 """
 
+# The contents of constant buffers that CameraTrace.hpp reads, on stand-ins for DXMT's types. Like DXMT, `Pool` hands the same memory out
+# again after some renames, and a new buffer can stand where a released one stood.
+TRACE_TYPES = {"CameraPass.hpp": r"""
+#pragma once
+#include "CameraCheck.hpp"
+#include "log/log.hpp"
+#include <atomic>
+#include <format>
+#include <memory>
+#include <utility>
+namespace dxmt::camera {
+struct Probe { static constexpr unsigned slots = 8; std::array<std::atomic<const Point *>, slots> memory{}; };
+struct Job {
+  std::shared_ptr<Probe> probe;
+  struct { uint32_t size[2], grid[2]; } frame{};
+  int slot = -1;
+  bool keep = false;
+  void fill(unsigned, const Matrix &, const Matrix &, const Lens &) {}
+};
+}
+""", "dxmt_dynamic.hpp": r"""
+#pragma once
+#include <cstdint>
+typedef unsigned int UINT;
+namespace dxmt {
+template<class T> struct Rc {
+  T *value;
+  Rc(T *value = nullptr) : value(value) {}
+  T *ptr() const { return value; }
+  T *operator->() const { return value; }
+  explicit operator bool() const { return value; }
+  bool operator!() const { return !value; }
+};
+struct Texture { unsigned width() const { return 1; } unsigned height() const { return 1; } };
+struct Pool { char memory[2][64]; void *mappedMemory(unsigned part) { return memory[part]; } };
+struct DynamicBuffer {
+  static inline uint64_t made = 0;
+  Pool *pool;
+  const uint64_t serial = ++made;
+  uint64_t count = 0;
+  unsigned part = 0;
+  uint64_t renames() const { return count; }
+  Rc<Pool> immediateName() { return {pool}; }
+  void *immediateMappedMemory() { return pool->mappedMemory(part); }
+  char *discard() { ++count; part = !part; return static_cast<char *>(immediateMappedMemory()); }
+};
+}
+"""}
+TRACE = r"""
+#include "CameraTrace.hpp"
+#include <cstdio>
+#include <new>
+using namespace dxmt;
+int main(int, char **a) {
+  const std::string kind = a[1];
+  CameraTrace trace;
+  auto show = [&](Rc<DynamicBuffer> b) { printf("%.8s\n", trace.contents(b)); };
+  Pool pool{};
+  auto fill = [](char *memory, char c) { std::memset(memory, c, 64); };
+  fill(pool.memory[0], 'a');
+  if (kind == "many") { // The entry that is changed again is the one that makes them too many.
+    std::vector<std::unique_ptr<DynamicBuffer>> all;
+    for (int i = 0; i < 257; ++i) {
+      all.emplace_back(new DynamicBuffer{&pool});
+      Rc<DynamicBuffer> b{all.back().get()};
+      trace.patch(b, 64, 0, "1", 1);
+    }
+    Rc<DynamicBuffer> last{all.back().get()};
+    trace.patch(last, 64, 2, "2", 1);
+    show(last);
+    trace.patch(last, 64, 4, "3", 1);
+    show(last);
+    return 0;
+  }
+  alignas(DynamicBuffer) char place[sizeof(DynamicBuffer)];
+  auto buffer = new (place) DynamicBuffer{&pool};
+  Rc<DynamicBuffer> b{buffer};
+  trace.patch(b, 64, 0, "1", 1);
+  show(b);
+  if (kind == "renamed") {
+    fill(buffer->discard(), 'b');
+    show(b);
+    fill(buffer->discard(), 'c'); // The first memory again.
+    show(b);
+    trace.patch(b, 64, 1, "2", 1);
+    show(b);
+  } else {
+    buffer->~DynamicBuffer();
+    new (place) DynamicBuffer{&pool};
+    fill(pool.memory[0], 'd');
+    show(b);
+  }
+}
+"""
+
 
 class Camera(unittest.TestCase):
     @classmethod
@@ -292,9 +389,13 @@ class Camera(unittest.TestCase):
         cls.tools = tempfile.TemporaryDirectory()
         work = Path(cls.tools.name)
         jobs = []
-        for name, text in (("probe", PROBE), ("judge", JUDGE), ("view", VIEW)):
+        for name, text in TRACE_TYPES.items():
+            (work / name).write_text(text)
+        shutil.copy(RENDERER / "CameraTrace.hpp", work)  # Beside the stand-in for CameraPass.hpp, which it would not find elsewhere.
+        for name, text in (("probe", PROBE), ("judge", JUDGE), ("view", VIEW), ("trace", TRACE)):
             (work / f"{name}.cpp").write_text(text)
-            jobs.append(subprocess.Popen(["/usr/bin/xcrun", "clang++", "-std=c++20", "-O1", "-Wall", "-Werror", "-fsanitize=address,undefined", "-I", RENDERER, work / f"{name}.cpp", "-o", work / name]))
+            jobs.append(subprocess.Popen(["/usr/bin/xcrun", "clang++", "-std=c++20", "-O1", "-Wall", "-Werror", "-fsanitize=address,undefined", "-fno-access-control",
+                                          "-I", RENDERER, "-I", STAND_INS, work / f"{name}.cpp", "-o", work / name]))
         if any([job.wait() for job in jobs]):
             raise RuntimeError("The probe does not compile")
 
@@ -404,6 +505,22 @@ class Camera(unittest.TestCase):
             self.assertLess(start, 100, line)
         self.assertEqual(steady, "steady: the right one usable 1, certain 0")  # Nothing has told the two apart yet.
         self.assertRegex(beside, r"^right one beside: chosen after ([6-9]|1\d)$")
+
+    def test_a_part_changed_when_there_are_too_many_buffers(self):
+        """The copy that a change starts from must not go away before it is made. The sanitizer sees it."""
+        self.assertEqual(self.run_tool("trace", "many"), ["1a2aaaaa", "1a2a3aaa"])
+
+    def test_contents_after_a_rename(self):
+        """The game has written all of the buffer again, and DXMT gave it the memory of the changed one."""
+        self.assertEqual(self.run_tool("trace", "renamed"), ["1aaaaaaa", "bbbbbbbb", "cccccccc", "c2cccccc"])
+
+    def test_contents_of_a_new_buffer_at_an_old_address(self):
+        self.assertEqual(self.run_tool("trace", "replaced"), ["1aaaaaaa", "dddddddd"])
+
+    def test_every_rename_counts(self):
+        """The part of it in DXMT: one count where a buffer moves on in its memory, one where it gets other memory."""
+        lines = (RENDERER / "camera.patch").read_text().splitlines()
+        self.assertEqual(lines.count("+  ++renames_;") + lines.count("+    ++renames_;"), 2)
 
     def test_what_a_package_gets(self):
         for reverse in (0, 1):
