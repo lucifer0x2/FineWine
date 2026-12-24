@@ -1,0 +1,33 @@
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -27,4 +27,5 @@
+ #include <cfloat>
+ #include <format>
++#include "Timing.hpp"
+
+ /**
+@@ -837,4 +838,6 @@
+   Present1(UINT SyncInterval, UINT PresentFlags,
+            const DXGI_PRESENT_PARAMETERS *pPresentParameters) final {
++    static thread_local PresentationTiming timing;
++    const auto entry = PresentationTiming::Clock::now();
+     if (SyncInterval > 4)
+       return DXGI_ERROR_INVALID_CALL;
+@@ -851,4 +854,5 @@
+       hr = DXGI_STATUS_OCCLUDED;
++    if (hr != S_OK || (PresentFlags & DXGI_PRESENT_TEST)) timing.reset();
+     if (PresentFlags & DXGI_PRESENT_TEST)
+       return hr;
+
+@@ -930,7 +934,11 @@
+     device_context_->Commit();
+
++    const PresentationTiming::Mode mode{
++        this, SyncInterval, desc_.Width, desc_.Height, init_refresh_rate_, vsync_duration};
+     lock.unlock(); // since PresentBoundary() will and should only stall current thread
+
++    const auto beforeBoundary = PresentationTiming::Clock::now();
+     cmd_queue.PresentBoundary();
++    timing.record(mode, entry, beforeBoundary);
+
+     return hr;

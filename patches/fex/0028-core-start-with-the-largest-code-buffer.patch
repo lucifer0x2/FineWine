@@ -1,0 +1,37 @@
+Core: start with the largest code buffer (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+The shared code buffer started with 16 MB and doubled up to 128 MB. Every step
+starts empty, so a program lost all its translations three times on the way to the
+size it keeps. FEX already starts with 128 MB when its code cache is on. Always do.
+
+The buffer is committed whole, as before, and becomes real memory only as far as
+it is filled. A program that reads through all its own memory makes all of it
+real: 112 MB more for each such process.
+
+Tests on an M3 Pro: tests/perf/run.sh fill, 700 frames. With 1500 functions 4
+frames of 79 to 87 ms before and 1 after, with 6000 functions 4 frames of 321 to
+347 ms before and 2 after. The first one comes after 14 to 15 million new
+instructions instead of 0.7 to 1.6. It is as long as it was. scan-memory.c in
+tests/runtime: footprint 117 MB before and 229 MB after, and 25 MB both times if
+the program does not read its memory.
+
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 0909b3e..4f9ac53 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -354,10 +354,9 @@ void ContextImpl::SetFlagsFromCompactedEFLAGS(FEXCore::Core::InternalThreadState
+ }
+ 
+ bool ContextImpl::InitCore() {
+-  if (CodeCache.IsGeneratingCache || FEXCore::Config::Get_ENABLECODECACHINGWIP()) {
+-    // Start with a larger code buffer to avoid resizes that would discard code
+-    StartMaximalCodeBuffer();
+-  }
++  // Start with the largest code buffer to avoid resizes that would discard code.
++  // FineWine: always, not only with the code cache. The memory is used only as far as it is filled.
++  StartMaximalCodeBuffer();
+ 
+   // Initialize the CPU core signal handlers & DispatcherConfig
+   Dispatcher = FEXCore::CPU::Dispatcher::Create(this);

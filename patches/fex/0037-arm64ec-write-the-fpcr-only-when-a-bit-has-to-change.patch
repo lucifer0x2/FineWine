@@ -1,0 +1,36 @@
+ARM64EC: write the FPCR only when a bit has to change (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+Each call from x64 code into ARM64EC code, and each return, clears FPCR.NEP and
+FPCR.AH. FineWine leaves FEAT_AFP off, so neither is ever set, but the write
+still happened. On an M3 Pro a write of the same value takes 2.7 ns and a read
+0.3 ns. Every Windows and Direct3D call of an x64 program pays for this.
+
+Look first and write only if one of the bits is set. The flags are free at this
+point: the comparison a few instructions later overwrites them.
+
+Tests: the calls into Windows of every x64 program, among them tests/runtime/threads.c
+and returns.c, also with FEX_HOSTFEATURES=enableafp, where the bits are set and have
+to be cleared.
+
+diff --git a/Source/Windows/ARM64EC/Module.S b/Source/Windows/ARM64EC/Module.S
+index 9426c30..d144321 100644
+--- a/Source/Windows/ARM64EC/Module.S
++++ b/Source/Windows/ARM64EC/Module.S
+@@ -65,9 +65,14 @@ BeginSimulation:
+ .global ExitFunctionEC
+ ExitFunctionEC:
+   // Clear any the AFP NEP and AH bits in FPCR as native code won't expect their behaviour.
++  // FineWine: only if one is set. The write costs 2.7 ns on an M3 Pro even when it changes nothing,
++  // and this runs for every call and every return from x64 to ARM64EC code. The flags are free here.
+   mrs x17, fpcr
+-  and x17, x17, #~6 // NEP + AH
++  tst x17, #6 // NEP + AH
++  b.eq 1f
++  and x17, x17, #~6
+   msr fpcr, x17
++1:
+   LOAD_TEB_FIELD x17, #0x1788 // TEB->ChpeV2CpuAreaInfo
+   strb wzr, [x17, #0x0] // ChpeV2CpuAreaInfo->InSimulation
+   ldr x17, [x17, #0x20] // ChpeV2CpuAreaInfo->SuspendDoorbell

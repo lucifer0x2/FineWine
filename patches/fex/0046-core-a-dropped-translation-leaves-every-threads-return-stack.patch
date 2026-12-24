@@ -1,0 +1,160 @@
+Core: a dropped translation leaves the return stack of every thread (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+Each thread has a stack with the places in translations that its calls return
+to. When code changes, its translation is dropped and the stacks are emptied,
+but only of threads that had a record of the translation in their own cache. A
+thread gets into a block without such a record if another thread has linked the
+jump to it. It then returned into the old code after the change.
+
+Dropping translations now tells whether there was one, and then the stack of
+every thread is emptied. Ranges without a translation cost nothing more, and a
+stack that has not been used since the last time only a query. A change of code
+with 60 idle threads takes 112 us, before 34. In 32-bit programs, whose stacks are
+not committed piece by piece, it takes 490 us, before 37, and code-buffer-full.c,
+8 threads that do nothing but change code, takes 62 s, before 40.
+
+What stays: a thread that is running the dropped translation itself at that
+moment runs it to its next exit, and a call it makes there still leads back.
+
+Test: tests/runtime/code-stale-return.c, M3 Pro, x64 and 32-bit. Before, the old
+code ran after the return in 150 of 150 rounds in each of three runs, after in
+none.
+
+diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
+index 47e3f03..78a7045 100644
+--- a/FEXCore/Source/Interface/Context/Context.h
++++ b/FEXCore/Source/Interface/Context/Context.h
+@@ -224,8 +224,8 @@ public:
+ 
+   void OnCodeBufferAllocated(const std::shared_ptr<CPU::CodeBuffer>&) override;
+   void ClearCodeCache(FEXCore::Core::InternalThreadState* Thread, bool NewCodeBuffer = true) override;
+-  void InvalidateCodeBuffersCodeRange(uint64_t Start, uint64_t Length) override;
+-  void InvalidateThreadCachedCodeRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) override;
++  bool InvalidateCodeBuffersCodeRange(uint64_t Start, uint64_t Length) override;
++  void InvalidateThreadCachedCodeRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length, bool DroppedCode) override;
+   FEXCore::Utils::WritePriorityMutex::Mutex& GetCodeInvalidationMutex() override {
+     return CodeInvalidationMutex;
+   }
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 4f9ac53..2edad83 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -1071,30 +1071,34 @@ uintptr_t ContextImpl::CompileSingleStep(FEXCore::Core::CpuStateFrame* Frame, ui
+   return (uintptr_t)CodePtr;
+ }
+ 
+-void ContextImpl::InvalidateCodeBuffersCodeRange(uint64_t Start, uint64_t Length) {
++bool ContextImpl::InvalidateCodeBuffersCodeRange(uint64_t Start, uint64_t Length) {
+   FEXCORE_PROFILE_SCOPED("InvalidateCodeBuffersCodeRange");
+ 
+   LOGMAN_THROW_A_FMT(CodeInvalidationMutex.try_lock() == false, "CodeInvalidationMutex needs to be unique_locked here");
+   std::scoped_lock lk {CodeBufferListLock};
++  bool Dropped = false;
+   auto it = CodeBufferList.begin();
+   while (it != CodeBufferList.end()) {
+     if (auto Strong = it->lock()) {
+-      Strong->LookupCache->InvalidateRange(Start, Length);
++      Dropped |= Strong->LookupCache->InvalidateRange(Start, Length);
+       it++;
+     } else {
+       it = CodeBufferList.erase(it);
+     }
+   }
++  return Dropped;
+ }
+ 
+-void ContextImpl::InvalidateThreadCachedCodeRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) {
++void ContextImpl::InvalidateThreadCachedCodeRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length, bool DroppedCode) {
+   LOGMAN_THROW_A_FMT(CodeInvalidationMutex.try_lock() == false, "CodeInvalidationMutex needs to be unique_locked here");
+ 
+   // Ensures now-modified mappings aren't cached as being in their previous non-executable state.
+   // Accessing FrontendDecoder is safe as the thread's code invalidation mutex must be locked here.
+   Thread->FrontendDecoder->ResetExecutableRangeCache();
+ 
+-  if (Thread->LookupCache->InvalidateCacheRange(Start, Length)) {
++  // FineWine: the thread's own records do not tell whether its call-return stack leads into a dropped translation. It gets into a
++  // block without a record of it through a link that another thread has made.
++  if (Thread->LookupCache->InvalidateCacheRange(Start, Length) || DroppedCode) {
+     FEXCORE_PROFILE_SCOPED("InvalidateCallRet");
+ 
+     // This may cause access violations in the thread on Windows as zeroing is not atomic, this is handled by the frontend
+diff --git a/FEXCore/Source/Interface/Core/LookupCache.h b/FEXCore/Source/Interface/Core/LookupCache.h
+index 65ae44c..394a91c 100644
+--- a/FEXCore/Source/Interface/Core/LookupCache.h
++++ b/FEXCore/Source/Interface/Core/LookupCache.h
+@@ -126,7 +126,9 @@ struct GuestToHostMap {
+     return BlockList.erase(Address) != 0;
+   }
+ 
+-  void InvalidateRange(uint64_t Start, uint64_t Length) {
++  // Returns whether there was a block in the range.
++  bool InvalidateRange(uint64_t Start, uint64_t Length) {
++    bool Erased = false;
+     auto lk = AcquireWriteLock();
+ 
+     auto lower = CodePages.lower_bound(Start >> 12);
+@@ -134,10 +136,11 @@ struct GuestToHostMap {
+ 
+     for (auto it = lower; it != upper; it++) {
+       for (const auto& Entry : it->second) {
+-        Erase(Entry, lk);
++        Erased |= Erase(Entry, lk);
+       }
+     }
+     CodePages.erase(lower, upper);
++    return Erased;
+   }
+ 
+   void AddBlockLink(uint64_t GuestDestination, FEXCore::Context::ExitFunctionLinkData* HostLink,
+diff --git a/FEXCore/include/FEXCore/Core/Context.h b/FEXCore/include/FEXCore/Core/Context.h
+index 7e1d307..a25e39d 100644
+--- a/FEXCore/include/FEXCore/Core/Context.h
++++ b/FEXCore/include/FEXCore/Core/Context.h
+@@ -141,9 +141,10 @@ public:
+   virtual void FlushAndCloseCodeMap() = 0;
+ 
+   FEX_DEFAULT_VISIBILITY virtual void ClearCodeCache(FEXCore::Core::InternalThreadState* Thread, bool NewCodeBuffer = true) = 0;
+-  FEX_DEFAULT_VISIBILITY virtual void InvalidateCodeBuffersCodeRange(uint64_t Start, uint64_t Length) = 0;
+-  FEX_DEFAULT_VISIBILITY virtual void
+-  InvalidateThreadCachedCodeRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start, uint64_t Length) = 0;
++  // FineWine: returns whether a translation was dropped. If so, InvalidateThreadCachedCodeRange has to know it for every thread.
++  FEX_DEFAULT_VISIBILITY virtual bool InvalidateCodeBuffersCodeRange(uint64_t Start, uint64_t Length) = 0;
++  FEX_DEFAULT_VISIBILITY virtual void InvalidateThreadCachedCodeRange(FEXCore::Core::InternalThreadState* Thread, uint64_t Start,
++                                                                      uint64_t Length, bool DroppedCode = true) = 0;
+   FEX_DEFAULT_VISIBILITY virtual FEXCore::Utils::WritePriorityMutex::Mutex& GetCodeInvalidationMutex() = 0;
+ 
+   FEX_DEFAULT_VISIBILITY virtual void
+diff --git a/FEXCore/include/FEXCore/Utils/AllocatorHooks.h b/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
+index 5808eda..bada2a5 100644
+--- a/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
++++ b/FEXCore/include/FEXCore/Utils/AllocatorHooks.h
+@@ -74,6 +74,10 @@ inline void VirtualDontNeed(void* Ptr, size_t Size, bool Recommit = true) {
+   // Zero the page-aligned region, preserving permissions.
+   MEMORY_BASIC_INFORMATION Info;
+   ::VirtualQuery(Ptr, &Info, sizeof(Info));
++  // FineWine: nothing of it has been used since the last time. This is so for the call-return stack of each idle thread.
++  if (!Recommit && Info.State == MEM_RESERVE && Info.RegionSize >= Size) {
++    return;
++  }
+   ::VirtualFree(Ptr, Size, MEM_DECOMMIT);
+   if (Recommit) {
+     ::VirtualAlloc(Ptr, Size, MEM_COMMIT, Info.Protect);
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index c834b8e..87abe09 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -465,10 +465,10 @@ void InvalidationTracker::InvalidateIntervalInternalLocked(uint64_t Address, uin
+     Address = ClippedStart - FEX_GUEST_BASE;
+     Size = ClippedEnd - ClippedStart;
+   }
+-  CTX.InvalidateCodeBuffersCodeRange(Address, Size);
++  const bool Dropped = CTX.InvalidateCodeBuffersCodeRange(Address, Size);
+   std::scoped_lock ListLock(ThreadListMutex);
+   for (auto Thread : Threads) {
+-    CTX.InvalidateThreadCachedCodeRange(Thread.second, Address, Size);
++    CTX.InvalidateThreadCachedCodeRange(Thread.second, Address, Size, Dropped);
+   }
+ }
+ 

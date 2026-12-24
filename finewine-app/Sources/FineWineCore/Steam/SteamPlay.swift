@@ -188,7 +188,7 @@ public struct SteamTool: Sendable {
     /// treat as theirs (they remove folders starting "notproton" or "bridgeplay-proton" that
     /// they did not list), and with "proton" in it: Steam maps Steam Cloud's Windows folders
     /// only for a tool so named.
-    public static let name = "finewine-proton"
+    public static let name = "finewine-local-proton"
     public static let displayName = "FineWine"
     /// The file that marks the folder as made by FineWine and says which app it starts.
     static let markerFile = "finewine-app"
@@ -227,7 +227,7 @@ public struct SteamTool: Sendable {
     }
 
     /// The script Steam runs. It only hands over to FineWine, which does the work
-    /// (`SteamRun`): the app it was installed from, or FineWine wherever else it is.
+    /// (`SteamRun`): only the app it was installed from.
     static func runScript(app: URL) -> String {
         let quoted = "'" + app.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
         return """
@@ -236,11 +236,10 @@ public struct SteamTool: Sendable {
         case "$1" in
           getcompatpath) printf '%s\\n' "$STEAM_COMPAT_DATA_PATH"; exit 0 ;;
         esac
-        for app in \(quoted) "/Applications/FineWine.app" "$HOME/Applications/FineWine.app"; do
-          if [ -x "$app/Contents/MacOS/FineWine" ]; then
-            exec "$app/Contents/MacOS/FineWine" --steam-run "$@"
-          fi
-        done
+        app=\(quoted)
+        if [ -x "$app/Contents/MacOS/FineWine" ]; then
+          exec "$app/Contents/MacOS/FineWine" --steam-run "$@"
+        fi
         /usr/bin/osascript -e 'display alert "FineWine was not found" message "This Steam tool starts games with FineWine, which is no longer where it was. Open FineWine and install the Steam tool again from its settings."' >/dev/null 2>&1
         exit 1
 

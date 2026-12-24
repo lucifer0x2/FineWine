@@ -49,7 +49,7 @@ public enum PrefixPlace: Hashable, Sendable {
 ///
 /// Users choose a drive, never a folder: on a drive, prefixes are always in
 /// `<drive>/FineWine/Prefixes/<prefix>`, the same layout as on the Mac
-/// (`~/Library/Application Support/FineWine/Prefixes`), so anyone can find them in Finder. The
+/// (`~/Library/Application Support/FineWineLocal/Prefixes`), so anyone can find them in Finder. The
 /// list of drives is `<FineWine>/prefix-drives.json`; each drive also carries a note in its
 /// `FineWine` folder, so a drive moved from another Mac is recognised.
 public struct PrefixDriveStore: Sendable {

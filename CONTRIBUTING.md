@@ -21,7 +21,7 @@ Thank you for considering a contribution. This page explains how the repository 
 
 ## 1. How can I contribute?
 
-1. **Find or open an issue.** Look through the [issues](https://github.com/stoicswe/Endfield_FineWine/issues), or open one with the bug report or feature request form, explaining the fix or feature.
+1. **Find or open an issue.** Look through the [issues](https://github.com/lucifer0x2/FineWine/issues), or open one with the bug report or feature request form, explaining the fix or feature.
 2. **Fork the repository** with the Fork button at the top right of the GitHub page.
 3. **Clone your fork** to your Mac.
 4. **Set up your environment.** You need an Apple Silicon Mac, Xcode and Homebrew. Each build script installs or names the Homebrew tools it needs (`deps` steps); see [scripts/README.md](scripts/README.md).
@@ -74,7 +74,7 @@ A runtime built from scratch takes well over an hour. Pull requests run `build.y
 
 ### 2.2 Pinned sources
 
-Every source the FineWine build downloads is named in [`finewine-sources.lock`](finewine-sources.lock) by an exact commit, and every prebuilt download by its checksum. The build scripts read it through `scripts/lib/sources-lock.sh` and stop when what they fetched does not match.
+Review [source pins](finewine-sources.lock) before any dependency change. The [Identity V build](scripts/identityv/README.md) has a dedicated tool and wheel inventory.
 
 To move something to a newer version:
 
@@ -83,7 +83,7 @@ To move something to a newer version:
 3. Run `scripts/test-finewine-runtime.sh`.
 4. Commit the lock change together with the patches it needed.
 
-For a one-off build of something else, set the variable in the environment (for example `WINE_TAG=… WINE_COMMIT=…`) or set `FINEWINE_UNLOCKED=1`, which turns the checks into warnings. The patcher's builds do not use the lock file.
+Update the reviewed lock digest in `scripts/lib/sources-lock.sh` and the license catalog together. Environment overrides are rejected. The separate CrossOver patcher does not use these locks.
 
 ## 3. Guidelines
 
@@ -111,46 +111,11 @@ All submissions, including those by project maintainers, are reviewed through Gi
 
 ## 5. Community and communication
 
-Follow and join discussions in the repository's [GitHub Issues](https://github.com/stoicswe/Endfield_FineWine/issues).
+Follow and join discussions in the repository's [GitHub Issues](https://github.com/lucifer0x2/FineWine/issues).
 
 ## 6. Releasing
 
-Full releases are cut from a `release/<version>` branch. Pushing to one (for example `release/1.0.1`) runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds the complete artifact set and publishes a GitHub Release:
-
-| Field | Value |
-|---|---|
-| **Tag** | `<version>`, bare (for example `1.0.1`, no `v` prefix). |
-| **Title** | `Endfield FineWine <version>` |
-| **Assets** | `FineWine-<version>-<commit>.zip` (FineWine.app with its runtime inside, built from source by [`build-finewine-full.yml`](.github/workflows/build-finewine-full.yml), which takes hours), `FineWine.Patcher.app.zip`, `endfield-wine-modules.tar.gz` (Wine + MoltenVK, for `scripts/apply-modules.sh`), `<runtime id>.tar.xz` (the FineWine runtime on its own, which the app lists under Settings → Wine Runtimes) and `SHA256SUMS.txt`. |
-| **Notes** | A human-readable summary of the commits since the previous release, generated through OpenRouter (`OPENROUTER_API_KEY` secret; model from `.git-wiki-builder.yml`, the same backend as the wiki), with the raw commit list as a collapsible fallback. If the model is unavailable it falls back to the commit list, so a flaky model never blocks a release. |
-
-The apps' `CFBundleShortVersionString` is set from the release version, so they report the version they were released as. A release is not published without FineWine.app: if that build fails, nothing is published. The wiki is regenerated after each full release ([`update-wiki.yml`](.github/workflows/update-wiki.yml)).
-
-To cut a release:
-
-```bash
-git checkout main && git pull
-git checkout -b release/1.0.1
-git push origin release/1.0.1      # triggers the release workflow
-```
-
-Then watch the run under **Actions → release**; the published release appears at `https://github.com/stoicswe/Endfield_FineWine/releases/tag/1.0.1`.
-
-> [!IMPORTANT]
-> Releases are immutable once published: their assets cannot change. Re-pushing a `release/<version>` branch whose release is already published fails before building, so release a new version instead.
-
-Notes:
-
-- The version must be `x.y.z`. The previous release is found from the numeric git tags, so always tag releases as bare versions (`1.0.1`, not `v1.0.1`).
-- To publish an explicit version without a branch, use **Actions → release → Run workflow** with the `version` input.
-
-### 6.1 Nightlies, betas and support builds
-
-| Kind | Trigger | Tag and title | Notes |
-|---|---|---|---|
-| **Nightly** ([`nightly.yml`](.github/workflows/nightly.yml)) | Schedule on `main`, or run by hand | Pre-release tagged `nightly_<CrossOver version>.<UTC date>_<commit>` | Builds the patcher and FineWine.app only when files they are built from have changed since the newest nightly that carries them (and since the newest full release). Days without changes produce no build. Each snapshot keeps its own assets. |
-| **Beta** ([`beta.yml`](.github/workflows/beta.yml)) | Push to a `beta/<anything>` branch, or **Actions → beta → Run workflow** on one | Pre-release titled `Endfield FW <YYYYMMDD> Beta <number>`, tagged `beta_<YYYYMMDD>.<number>` | Built like a nightly, plus FineWine.app with its runtime inside. The number counts betas across all beta branches and carries on from the highest one; a commit that already has a beta is not built again. Betas never count as a nightly's baseline, are never the latest release, and are not announced. |
-| **Support** ([`support.yml`](.github/workflows/support.yml)) | Push to a `support/<line>` branch (for example `support/3.3.x`) | Release tagged `support_<line>_<yyyymmdd>.<run>`, titled `FineWine runtime (support/<line>, …)` | The FineWine runtime alone (`<runtime id>.tar.xz` and `SHA256SUMS.txt`), no app or patcher. Never marked latest; the app lists it under Settings → Wine Runtimes. No release notes, announcements or wiki. |
+Release jobs run by manual dispatch only. Use the fork's Actions page only after the owner requests publication. Review signing, AI summaries, wiki publication and external announcement settings before dispatch.
 
 [`build-finewine-full.yml`](.github/workflows/build-finewine-full.yml) can also be run by hand to build FineWine.app with its runtime without publishing anything.
 
@@ -177,7 +142,7 @@ Type: Release            # or Nightly
 Version: 1.2.6
 Build time: 1h 12m 4s    # workflow start -> publish (docs/wiki are separate workflows)
 
-Download: https://github.com/stoicswe/Endfield_FineWine/releases/tag/1.2.6
+Download: https://github.com/lucifer0x2/FineWine/releases/tag/1.2.6
 ```
 
 The replies carry the generated release description (full releases) or the commit list (nightlies), split into posts of at most 300 characters.

@@ -470,7 +470,7 @@ struct CrossOverInfo {
     let version: String?
     /// CFBundleVersion — CrossOver's exact build. Point builds of "26.3" ship different Wine
     /// modules (which is why wineserver has to be swapped too), so this is the field to quote when
-    /// a report only works on one build. Reported (anonymously) with patch statistics.
+    /// a report only works on one build.
     let build: String?
     let bundleIdentifier: String?
     /// `nil` when this looks like neither known CrossOver layout.
@@ -546,8 +546,6 @@ final class PatcherEngine: ObservableObject {
     @Published private(set) var isRunning = false
     @Published private(set) var patchedApp: URL?
     @Published var errorMessage: String?
-    /// Set after a patch run finishes. The UI presents it with an explicit send/skip choice.
-    @Published var telemetryPrompt: UsageTelemetry.Prompt?
 
     // MARK: Mod (EFMI) chain phase (bottle-side; independent of the app patch above)
 
@@ -1034,12 +1032,9 @@ final class PatcherEngine: ObservableObject {
         steps = []
         patchedApp = nil
         errorMessage = nil
-        telemetryPrompt = nil
     }
 
-    /// - Parameter reportTelemetry: `false` for a patch run that is part of a larger Automated
-    ///   Setup run — that run asks once at the end instead of prompting twice.
-    func patch(source: URL, variant: CrossOverVariant, destination: URL, gptk: GPTKSource? = nil, reportTelemetry: Bool = true) {
+    func patch(source: URL, variant: CrossOverVariant, destination: URL, gptk: GPTKSource? = nil) {
         guard !isRunning else { return }
         guard let payloadDir = Payload.directory(for: variant), Payload.isComplete(for: variant) else {
             errorMessage = variant.isExperimental
@@ -1056,10 +1051,6 @@ final class PatcherEngine: ObservableObject {
         isRunning = true
         steps = Self.stepLabels(includingRosetta: variant.requiresRosetta, includingGPTK: gptk != nil)
             .enumerated().map { Step(id: $0.offset, label: $0.element) }
-        let patchStartedAt = Date()
-        // Recorded with the (optional) statistics: CrossOver point builds of the same version can
-        // ship different Wine modules, and this is what identifies the source app in a report.
-        let crossOverBuild = CrossOverInfo(url: source).build
 
         Task.detached(priority: .userInitiated) {
             var current = 0
@@ -1122,30 +1113,16 @@ final class PatcherEngine: ObservableObject {
                 try Self.moveIntoPlace(app, destination: destination)
                 await finish(index); index += 1
 
-                let elapsed = Int(Date().timeIntervalSince(patchStartedAt))
-                var prompt: UsageTelemetry.Prompt? = UsageTelemetry.makePatchPrompt(
-                    succeeded: true, gptk: gptk != nil, failedStep: nil, durationSeconds: elapsed,
-                    crossOverBuild: crossOverBuild)
-                if !reportTelemetry { prompt = nil }
-                let promptToSend = prompt
                 await MainActor.run {
                     self.patchedApp = destination
                     self.isRunning = false
-                    self.telemetryPrompt = promptToSend
                 }
             } catch {
                 let failed = current
-                let elapsed = Int(Date().timeIntervalSince(patchStartedAt))
-                var prompt: UsageTelemetry.Prompt? = UsageTelemetry.makePatchPrompt(
-                    succeeded: false, gptk: gptk != nil, failedStep: failed, durationSeconds: elapsed,
-                    crossOverBuild: crossOverBuild)
-                if !reportTelemetry { prompt = nil }
-                let promptToSend = prompt
                 await MainActor.run {
                     if failed < self.steps.count { self.steps[failed].status = .failed }
                     self.errorMessage = error.localizedDescription
                     self.isRunning = false
-                    self.telemetryPrompt = promptToSend
                 }
             }
         }
@@ -1365,7 +1342,7 @@ final class PatcherEngine: ObservableObject {
             // signed copy. Re-sign both sides with the local ad-hoc identity first, so the
             // signature layout (and therefore the stripped bytes) is canonical.
             guard (try? run("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier",
-                                                   "io.github.stoicswe.FineWinePatcher.content-hash",
+                                                   "io.github.lucifer0x2.FineWinePatcher.content-hash",
                                                    tmp.path])) != nil else {
                 return nil
             }

@@ -62,7 +62,7 @@
 "main.program_count_single" = "1 個のアプリ";
 "main.program_count_multiple" = "%lld 個のアプリ";
 "main.add_runtime_title" = "Wine ランタイムを追加";
-"main.add_runtime_desc" = "FineWine は Wine ランタイムを使用して Windows プログラムを実行しますが、このアプリにはランタイムが入っていません。FineWine をもう一度ダウンロードするか、FineWine ランタイムフォルダを追加してください。CrossOver の Wine は使用できません。";
+"main.add_runtime_desc" = "信頼できるローカルの Wine ランタイムフォルダを選択してください。このアプリにはランタイムが含まれていません。";
 "main.add_runtime_btn" = "ランタイムを追加…";
 "main.first_prefix_title" = "最初のプレフィックスを作成";
 "main.first_prefix_desc" = "プレフィックスは独立した Windows 環境です。各ゲームやアプリに独自の環境と設定を持たせることができます。";
@@ -91,7 +91,6 @@
 "settings.remove_external_msg" = "FineWine はこのフォルダの参照を解除します。元のフォルダ自体は削除されません。";
 "settings.remove_users_prefix" = " 次のプレフィックスがこれを使用しており、別のランタイムが必要になります: %@。";
 "settings.discord_card" = "Discord";
-"settings.discord_footnote" = "アクティビティは FineWine 自身の Discord アプリケーションとして表示されます。独自のものを使う場合 (Discord にはその名前と画像が表示されます) は discord.com/developers で作成し、Application ID をここに貼り付けてください。空欄なら FineWine のものを使います。この Mac の Discord アプリ以外には何も送信されません。";
 "settings.discord_toggle_title" = "プレイ中のゲームを Discord に表示";
 "settings.discord_toggle_desc" = "FineWine から起動したアプリの実行中、その名前とプレイ時間が Discord のアクティビティとして表示されます。Wine ツールやインストーラーは表示されません。";
 "settings.discord_app_id" = "Application ID";
@@ -630,76 +629,8 @@
 "snapshot.err_other_prefix" = "そのスナップショットは別のプレフィックスのものです。";
 "snapshot.err_damaged" = "スナップショットが不完全か破損しています。プレフィックスのコピーに FineWine の設定ファイルがありません。";
 "snapshot.err_outside" = "そのフォルダは FineWine のスナップショットではないため、そのままにしました。";
-"settings.discord_app_id_placeholder" = "FineWine のもの (空欄)";
 
-/* Updates of FineWine itself */
 "app.close" = "閉じる";
-"update.window_title" = "FineWine アップデート";
-"update.check_menu" = "アップデートを確認…";
-"update.banner_title" = "アップデートがあります";
-"update.card" = "アップデート";
-"update.card_footnote" = "FineWine は GitHub のリリースページを確認します。あなたやこの Mac に関する情報は送信されません。アップデートはアプリとその中の Wine ランタイムを置き換えます。プレフィックス、ゲーム、設定には触れません。";
-"update.channel_label" = "アップデートチャンネル";
-"update.channel_detail" = "リリース：完成版のみ。ベータ：今後の変更のテストビルドとリリース。ナイトリー：すべての自動ビルドとベータ、リリース。最もテストが少ないものです。";
-"update.channel_release" = "リリース";
-"update.channel_beta" = "ベータ";
-"update.channel_nightly" = "ナイトリー";
-"update.automatic_title" = "アップデートを自動的に確認";
-"update.automatic_desc" = "FineWine の起動直後と、実行中は 6 時間ごとに確認します。";
-"update.current_build" = "このビルド：%@";
-"update.check_now" = "今すぐ確認";
-"update.view" = "アップデートを表示";
-"update.checking" = "アップデートを確認中…";
-"update.never_checked" = "まだ確認していません。";
-"update.last_checked" = "最終確認：%@";
-"update.status_available" = "利用可能：%@";
-"update.up_to_date_title" = "FineWine は最新です";
-"update.up_to_date_detail" = "%@ チャンネルには、このビルドより新しいものはありません。";
-"update.available_title" = "FineWine の新しいバージョンがあります";
-"update.no_notes" = "このリリースには説明がありません。";
-"update.programs_running_note" = "プレフィックスでプログラムが実行中です。プログラムは FineWine 内の Wine ランタイムから動作しているため、アップデートのインストール前に終了されます。先にゲームを保存してください。";
-"update.skip" = "このバージョンをスキップ";
-"update.skip_help" = "FineWine はこのバージョンを自動では再び表示しません。「今すぐ確認」では表示されます。";
-"update.open_page" = "リリースページ";
-"update.open_releases" = "すべてのリリース";
-"update.later" = "あとで";
-"update.install" = "アップデートをインストール";
-"update.install_closing" = "プログラムを終了してインストール";
-"update.try_again" = "再試行";
-"update.downloading_title" = "アップデートをダウンロード中";
-"update.installing_title" = "アップデートをインストール中";
-"update.download_progress" = "%@ / %@（%lld%%）";
-"update.failed_title" = "アップデートをインストールできませんでした";
-"update.log_downloading" = "%@（%@）をダウンロード中";
-"update.log_downloaded" = "ダウンロードが完了しました。";
-"update.log_fetching_checksums" = "リリースのチェックサムを取得中。";
-"update.log_verifying" = "ダウンロードを検証中。";
-"update.log_no_checksum" = "リリースにこのファイルのチェックサムがありません。この検証なしで続行します。";
-"update.log_checksum_ok" = "チェックサムが一致しました（SHA-256 %@…）。";
-"update.log_unpacking" = "展開中。";
-"update.log_checking_signature" = "アプリの署名を確認中。";
-"update.log_unpacked" = "FineWine %@ を展開しました。";
-"update.log_closing_programs" = "実行中のプログラムを終了しています。";
-"update.log_replacing" = "%@ を置き換え中";
-"update.log_replaced" = "新しいバージョンを配置しました。以前のバージョンはゴミ箱にあります。";
-"update.log_relaunching" = "新しいバージョンを起動します。";
-"update.log_cancelled" = "ダウンロードをキャンセルしました。";
-"update.log_failed" = "失敗：%@";
-"update.err_rate_limited" = "GitHub は現在、このネットワークからのアップデート確認に応答していません（リクエストが多すぎます）。しばらくしてからもう一度お試しください。";
-"update.err_feed_status" = "GitHub がアップデート確認にエラーを返しました（%lld）。";
-"update.err_download_status" = "ダウンロードに失敗しました（%lld）。";
-"update.err_checksum" = "ダウンロードした %@ は破損しています：チェックサムがリリースのものと一致しません。何もインストールされていません。";
-"update.err_unpack" = "アップデートを展開できませんでした：%@";
-"update.err_no_app" = "ダウンロードにアプリが含まれていません。";
-"update.err_wrong_app" = "ダウンロードは FineWine ではありません（%@ です）。";
-"update.err_needs_macos" = "このアップデートには macOS %@ 以降が必要です。";
-"update.err_signature" = "アップデートの署名が正しくありません：%@";
-"update.err_signature_blocked" = "アップデートの署名検証に失敗しました（%@）。お使いの Mac のセキュリティソフトやウイルス対策ソフトが、展開中に Wine の Windows ファイルをブロックまたは隔離している可能性があります。FineWine をリアルタイムスキャンの除外対象に追加するか、アップデート中のみスキャンを一時停止してください。";
-"update.err_not_writable" = "FineWine は %@ に書き込めません。FineWine を「アプリケーション」など変更可能なフォルダに移動するか、リリースページから手動でインストールしてください。";
-"update.err_replace" = "新しいバージョンを配置できませんでした：%@。元のバージョンは元の場所に戻されました。";
-"update.err_not_an_app" = "この FineWine はアプリとして実行されていないため、自身を置き換えられません。";
-"update.err_translocated" = "ダウンロードした場所から直接開かれたため、macOS は FineWine を一時的な場所から実行しています。FineWine を「アプリケーション」に移動し、そこから開いてもう一度アップデートしてください。";
-"update.err_programs_running" = "プレフィックスでプログラムがまだ実行中です。";
 
 /* Importing a CrossOver bottle */
 "bottle.import_btn" = "CrossOver ボトルを読み込む…";
@@ -982,22 +913,8 @@
 "profile.detail_dll_overrides" = "DLL オーバーライド";
 "profile.detail_environment" = "環境変数";
 
-/* Runtimes from the releases page, the kept runtime on update, and the newer-runtime question */
-"runtime_dl.title" = "FineWine のリリースページにあるランタイム";
+/* Local runtime selection */
 "runtime_dl.refresh" = "更新";
-"runtime_dl.none" = "公開されているランタイムはまだありません。";
-"runtime_dl.err_list" = "リリースページを読み込めませんでした：%@";
-"runtime_dl.support" = "サポートビルド";
-"runtime_dl.installing" = "インストール中…";
-"runtime_dl.installed" = "インストール済み";
-"runtime_dl.download" = "ダウンロード";
-"runtime_dl.err_install" = "ランタイム「%@」をインストールできませんでした";
-"runtime_dl.err_bad_archive" = "「%@」は FineWine のランタイムアーカイブではありません。";
-"runtime_dl.err_unpack" = "ランタイムのアーカイブを展開できませんでした：%@";
-"runtime_dl.log_unpacking" = "ランタイムを展開中";
-"runtime_dl.log_installed" = "%@ をインストールしました";
-"update.log_runtime_kept" = "この FineWine のランタイム（%@）を、使用中のプレフィックスのために残しました";
-"update.err_runtime_keep" = "この FineWine のランタイムを残せなかったため、何も置き換えていません：%@";
 "runtime_upgrade.title" = "「%@」で最新のランタイムを使用しますか？";
 "runtime_upgrade.message" = "このプレフィックスは %@ を使用しています。FineWine には、より新しい %@ があります。動作していたプログラムが新しいランタイムでは異なる動作をする場合があります。古いランタイムはインストールされたまま残り、環境設定から戻すことができます。";
 "runtime_upgrade.upgrade" = "最新を使用";
@@ -1043,7 +960,6 @@
 "shell.add_profile" = "このプレフィックスからプロファイルを作成";
 "shell.add_section_profiles" = "プロファイルとタグ";
 "shell.add_tag" = "新規タグ";
-"shell.add_runtime_download" = "ランタイムをダウンロード";
 "shell.change_runtime" = "ランタイムを変更…";
 "shell.manage_runtimes" = "ランタイムを管理…";
 "shell.location_help" = "保存場所: %@";
@@ -1106,8 +1022,8 @@
 "runtime_regen.has_packaged" = "ランタイムはパッケージ化済み";
 "runtime_regen.has_built" = "Wine はコンパイル済み";
 "runtime_regen.change_repo" = "変更…";
-"runtime_regen.choose_repo" = "Endfield_FineWine リポジトリを選択";
-"runtime_regen.repo_not_found" = "Endfield_FineWine リポジトリが自動的に見つかりませんでした。リポジトリのフォルダを指定してください。";
+"runtime_regen.choose_repo" = "FineWine Local リポジトリを選択";
+"runtime_regen.repo_not_found" = "FineWine Local リポジトリが自動的に見つかりませんでした。リポジトリのフォルダを指定してください。";
 "runtime_regen.locate_repo" = "リポジトリを指定…";
 "runtime_regen.mode_card" = "再生成の方法";
 "runtime_regen.destination_card" = "配置先";
@@ -1318,7 +1234,7 @@
 "error.out_of_memory" = "メモリが不足しています。";
 "error.copy_failed" = "「%1$@」をコピーできませんでした: %2$@。";
 "error.runtime_cant_use" = "ランタイム「%1$@」を使用できません: %2$@";
-"error.regen_bad_repo" = "「%@」は有効な Endfield_FineWine リポジトリではありません。";
+"error.regen_bad_repo" = "「%@」は有効な FineWine Local リポジトリではありません。";
 "error.regen_no_package" = "%@ にパッケージ化されたランタイムが見つかりません。先に「再生成してパッケージ化」を実行してください。";
 "error.regen_no_manifest" = "ビルドは完了しましたが、%@ に runtime.json が作成されませんでした。";
 "error.regen_destination" = "配置先を使用できないか、ディスクが接続されていません。";
@@ -1428,7 +1344,6 @@
 "about.channel" = "チャンネル";
 "about.channel_dev" = "開発版";
 "about.commit" = "コミット";
-"about.view_commit" = "このコミットを GitHub で表示";
 "about.built" = "ビルド日時";
 "about.macos_minimum" = "動作環境";
 "about.macos_or_later" = "macOS %@ 以降";

@@ -201,7 +201,7 @@ final class AutomatedSetupTests: XCTestCase {
             "--bottle", "Arknights Endfield",
             "--create",
             "--template", "win11_64",
-            "--description", "Arknights: Endfield (Endfield_FineWine)",
+            "--description", "Arknights: Endfield (Local Patcher)",
             "--param", "EnvironmentVariables:CX_GRAPHICS_BACKEND=d3dmetal",
             "--param", "EnvironmentVariables:WINEMSYNC=1",
             "--param", "EnvironmentVariables:D3DM_ENABLE_METALFX=1",
@@ -228,7 +228,7 @@ final class AutomatedSetupTests: XCTestCase {
             "--bottle", "B",
             "--create",
             "--template", "win11_64",
-            "--description", "Arknights: Endfield (Endfield_FineWine)",
+            "--description", "Arknights: Endfield (Local Patcher)",
             "--winearch", "arm64",
         ])
     }

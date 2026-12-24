@@ -1,0 +1,137 @@
+d3d11: a device that goes away waits for the users of its pipelines (FineWine)
+
+The pipeline cache destroyed its pipelines and shaders before the workers that build
+them had ended. The encoding thread uses them too, and may wait for one that is not
+ready, but it ended only with the queue, after the cache. A program that released its
+device while pipelines were being built crashed, or hung. Destroy the workers first,
+and before that wait until the GPU has finished what was committed. The workers go on
+until then, so nobody waits for a pipeline that never comes.
+
+The threads of a queue must not wait like that. The one that finishes command buffers can
+let go of the last reference itself, if a query has the device in its private data. It
+even joined itself before, and two devices could wait for each other. On such a thread
+the device is now handed to a new one, which destroys it. And while the process ends, the
+threads of the queue are gone. A device released that late is left to the system.
+
+A command list that was executed but never committed goes back to its pool while there
+still is one.
+
+Tests: tests/runtime/d3d11-pipeline-cases.c, release. tests/runtime/d3d11-last-reference.c.
+
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index 15118d9..69cf5e2 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -65,6 +65,15 @@ public:
+     format_inspector_.Inspect(GetMTLDevice());
+   }
+ 
++  ~MTLD3D11DeviceImpl() {
++    // FineWine: the encoding thread still uses the pipelines and state objects of every chunk that was committed. It can
++    // also be waiting for a pipeline, so the workers have to go on until it is done.
++    auto &queue = device_.queue();
++    queue.WaitCPUFence(queue.CurrentSeqId() - 1);
++    // What was never committed may hold a command list, which goes back to its pool. That is still there now.
++    queue.CurrentChunk()->reset();
++  }
++
+   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid,
+                                            void **ppvObject) override {
+     return container_->QueryInterface(riid, ppvObject);
+@@ -1155,6 +1164,22 @@ public:
+     }
+   }
+ 
++  /**
++  FineWine: destroying the device waits for the threads of its queue. The last reference can belong to an object that a thread
++  of a queue lets go, like a query with the device in its private data. Then another thread has to destroy it. And while the
++  process ends there is nobody left to wait for. The memory goes with the process.
++  */
++  ULONG STDMETHODCALLTYPE Release() override {
++    const uint32_t count = --m_refCount;
++    if (likely(count) || this_thread::isInModuleDetachment())
++      return count;
++    if (CommandQueue::OnQueueThread())
++      dxmt::thread([this]() { ReleasePrivate(); }).detach();
++    else
++      ReleasePrivate();
++    return count;
++  }
++
+   ~MTLD3D11DXGIDevice() {
+     if (local_kmt_) {
+       D3DKMT_DESTROYDEVICE destroy = {};
+diff --git a/src/d3d11/d3d11_pipeline_cache.cpp b/src/d3d11/d3d11_pipeline_cache.cpp
+index 4fc2feb..88615c0 100644
+--- a/src/d3d11/d3d11_pipeline_cache.cpp
++++ b/src/d3d11/d3d11_pipeline_cache.cpp
+@@ -194,8 +194,6 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+ 
+   ShaderCache& scache_;
+ 
+-  task_scheduler<ThreadpoolWork *> scheduler_;
+-
+   MTLD3D11Device *device;
+   StateObjectCache<D3D11_BLEND_DESC1, IMTLD3D11BlendState> blend_states;
+ 
+@@ -221,6 +219,9 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+   std::unordered_map<ManagedShader, std::unique_ptr<MTLCompiledComputePipeline>> pipelines_cs_;
+   dxmt::mutex mutex_cs_;
+ 
++  // FineWine: the last member, so that its workers have ended before anything they work on is destroyed.
++  task_scheduler<ThreadpoolWork *> scheduler_;
++
+   CachedSM50Shader *CreateShader(const void *pBytecode,
+                                  uint32_t BytecodeLength) {
+     auto sha1 = Sha1HashState::compute(pBytecode, BytecodeLength);
+diff --git a/src/dxmt/dxmt_command_queue.cpp b/src/dxmt/dxmt_command_queue.cpp
+index 89ffc37..3c4d405 100644
+--- a/src/dxmt/dxmt_command_queue.cpp
++++ b/src/dxmt/dxmt_command_queue.cpp
+@@ -28,6 +28,13 @@
+ 
+ namespace dxmt {
+ 
++static thread_local bool on_queue_thread = false;
++
++bool
++CommandQueue::OnQueueThread() {
++  return on_queue_thread;
++}
++
+ void *
+ CommandChunk::allocate_cpu_heap(size_t size, size_t alignment) {
+   return queue->AllocateCommandData(size, alignment);
+@@ -168,6 +175,7 @@ uint32_t
+ CommandQueue::EncodingThread() {
+ #if ASYNC_ENCODING
+   env::setThreadName("dxmt-encode-thread");
++  on_queue_thread = true;
+   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+   uint64_t internal_seq = 1;
+   while (!stopped.load()) {
+@@ -187,6 +195,7 @@ CommandQueue::EncodingThread() {
+ uint32_t
+ CommandQueue::WaitForFinishThread() {
+   env::setThreadName("dxmt-finish-thread");
++  on_queue_thread = true;
+   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+   uint64_t internal_seq = 1;
+   while (!stopped.load()) {
+diff --git a/src/dxmt/dxmt_command_queue.hpp b/src/dxmt/dxmt_command_queue.hpp
+index e109af7..840c4ee 100644
+--- a/src/dxmt/dxmt_command_queue.hpp
++++ b/src/dxmt/dxmt_command_queue.hpp
+@@ -276,6 +276,12 @@ public:
+ 
+   void SetMaxLatency(uint32_t value) { max_latency_ = value; };
+ 
++  /**
++  FineWine: true on the encoding and the finishing threads of all queues. They cannot wait for their own queue, and two of them
++  could wait for each other.
++  */
++  static bool OnQueueThread();
++
+   void
+   WaitCPUFence(uint64_t seq) {
+     cpu_coherent.wait(seq);

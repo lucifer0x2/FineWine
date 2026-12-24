@@ -1,0 +1,22 @@
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -1021,2 +1021,7 @@
+     InvalidateCurrentPass();
++    if (device->depthTrace.flow && GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) {
++      auto src = GetTexture(pSrcResource);
++      auto dst = GetTexture(pDstResource);
++      device->depthTrace.transfer("resolve", dst.ptr(), src ? src->idvSerial : 0);
++    }
+     EmitOP([src = static_cast<D3D11ResourceCommon *>(pSrcResource)->texture(),
+@@ -3935,1 +3940,6 @@
++    if (device->depthTrace.flow && GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) {
++      auto src = GetTexture(cmd.pSrc);
++      auto dst = GetTexture(cmd.pDst);
++      device->depthTrace.transfer("copy", dst.ptr(), src ? src->idvSerial : 0);
++    }
+     if ((cmd.SrcFormat.Flag & MTL_DXGI_FORMAT_BC) != (cmd.DstFormat.Flag & MTL_DXGI_FORMAT_BC)) {
+@@ -4404,2 +4414,4 @@
+   ClearRenderTargetView(D3D11RenderTargetView *pRenderTargetView, const FLOAT ColorRGBA[4]) {
++    if (device->depthTrace.flow && GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
++      device->depthTrace.transfer("reset", pRenderTargetView->texture_);
+     InvalidateCurrentPass();

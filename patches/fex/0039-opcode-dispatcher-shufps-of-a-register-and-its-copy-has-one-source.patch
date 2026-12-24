@@ -1,0 +1,71 @@
+Opcode dispatcher: SHUFPS of a register and its copy has one source (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+Compilers write a shuffle of one vector as MOVAPS b, a; SHUFPS b, a, imm. FEX
+saw two sources and made three to five instructions of it, where one register
+needs one or two. In samples of a game engine 45% of all SHUFPS are like this.
+
+If the destination was copied from the source in the same block and neither was
+written since, use the source for both. The information is already kept for the
+SHA instructions.
+
+Tests: tests/runtime/sse-shuffle.c, all 256 immediates in 14 situations, among
+them a source or copy that changed in whole or in part, in the same block, in
+another block and in a loop.
+
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+index d3e523d..d8db051 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.h
+@@ -997,6 +997,32 @@ public:
+     return nullptr;
+   }
+ 
++  // FineWine: true if Copy got its value from Source by a register move in this block and neither was written since.
++  //
++  // LastDefIndex says when the value was stored in the copy, not when it was read from the source. Both are the same instruction only
++  // because GenerateIR in Core.cpp flushes the register cache before each one, so that a move always reads its source anew. Without
++  // that a value read before a change of the source could be stored after it, and the changed source would be taken for its origin.
++  bool IsCopyOfXMM(const X86Tables::DecodedOperand& Copy, const X86Tables::DecodedOperand& Source) {
++    const auto IsXMM = [](const X86Tables::DecodedOperand& Operand) {
++      return Operand.IsGPR() && Operand.Data.GPR.GPR >= X86State::REG_XMM_0 && Operand.Data.GPR.GPR <= X86State::REG_XMM_15;
++    };
++    if (!IsXMM(Copy) || !IsXMM(Source)) {
++      return false;
++    }
++
++    const auto CopyIndex = FPR0Index + Copy.Data.GPR.GPR - X86State::REG_XMM_0;
++    const auto SourceIndex = FPR0Index + Source.Data.GPR.GPR - X86State::REG_XMM_0;
++    const Ref LastWrite = RegCache.LastDef[CopyIndex];
++    const auto Header = LastWrite ? GetOpHeader(WrapNode(LastWrite)) : nullptr;
++    if (!Header || Header->Op != OP_LOADREGISTER) {
++      return false;
++    }
++
++    const auto Load = Header->C<IROp_LoadRegister>();
++    return Load->Class == RegClass::FPR && FPR0Index + Load->Reg == SourceIndex &&
++           (!RegCache.LastDef[SourceIndex] || RegCache.LastDefIndex[SourceIndex] < RegCache.LastDefIndex[CopyIndex]);
++  }
++
+   RefPair AVX128_LoadSource_WithOpSize(const X86Tables::DecodedOp& Op, const X86Tables::DecodedOperand& Operand, uint32_t Flags,
+                                        bool NeedsHigh, MemoryAccessType AccessType = MemoryAccessType::DEFAULT);
+ 
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+index b51933d..55f69c7 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher/Vector.cpp
+@@ -1996,6 +1996,13 @@ void OpDispatchBuilder::SHUFOp(OpcodeArgs, IR::OpSize ElementSize) {
+   Ref Src2Node = LoadSourceFPR(Op, Op->Src[0], Op->Flags);
+   uint8_t Shuffle = Op->Src[1].Literal();
+ 
++  // FineWine: compilers write _mm_shuffle_ps(a, a, imm) as MOVAPS b, a; SHUFPS b, a, imm. That needs one source only.
++  if (IsCopyOfXMM(Op->Dest, Op->Src[0])) {
++    Src1Node = Src2Node;
++  } else if (IsCopyOfXMM(Op->Src[0], Op->Dest)) {
++    Src2Node = Src1Node;
++  }
++
+   Ref Result = SHUFOpImpl(OpSizeFromDst(Op), ElementSize, Src1Node, Src2Node, Shuffle);
+   StoreResult_WithAVXInsert(VectorOpType::SSE, RegClass::FPR, Op, Result);
+ }

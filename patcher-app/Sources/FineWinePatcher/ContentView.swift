@@ -10,7 +10,6 @@ struct ContentView: View {
     @State private var showLicenses = false
     @State private var showAutomatedSetup = false
     @State private var showPatchProgress = false
-    @State private var showPatchTelemetry = false
     @State private var showVersionWarning = false
     @State private var pendingDestination: URL?
     @State private var gptkSources: [GPTKSource] = []
@@ -41,12 +40,7 @@ struct ContentView: View {
         .frame(width: 460)
         .fixedSize(horizontal: false, vertical: true)
         .fineWineChrome()
-        .sheet(isPresented: $showPatchProgress, onDismiss: {
-            // Offer the run report once the result window has closed, so the two sheets never
-            // overlap. Nothing is sent unless the user chooses it in this dialog.
-            guard engine.telemetryPrompt != nil else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showPatchTelemetry = true }
-        }) {
+        .sheet(isPresented: $showPatchProgress) {
             PatchProgressView()
                 .environmentObject(engine)
         }
@@ -57,20 +51,10 @@ struct ContentView: View {
                 .environmentObject(l10n)
         }
         .sheet(isPresented: $showLicenses) { LicensesView() }
-        .sheet(isPresented: $showPatchTelemetry, onDismiss: { engine.telemetryPrompt = nil }) {
-            if let prompt = engine.telemetryPrompt {
-                PatchTelemetryPromptView(
-                    prompt: prompt,
-                    onSend: { UsageTelemetry.send(prompt) },
-                    onFinished: { engine.telemetryPrompt = nil }
-                )
-            }
-        }
         .confirmationDialog(l10n.tr("content.mismatch.title"), isPresented: $showVersionWarning, titleVisibility: .visible) {
             Button(l10n.tr("content.mismatch.patch_anyway"), role: .destructive) {
                 if let destination = pendingDestination, let cx = crossover, let variant = cx.variant {
                     engine.patch(source: cx.url, variant: variant, destination: destination, gptk: selectedGPTK)
-                    showPatchTelemetry = false
                     showPatchProgress = true
                 }
                 pendingDestination = nil
@@ -300,10 +284,6 @@ struct ContentView: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(l10n.tr("app.telemetry_notice"))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button(l10n.tr("app.licenses")) { showLicenses = true }
                 Spacer()
@@ -386,7 +366,6 @@ struct ContentView: View {
         guard let variant = cx.variant else { return }
         if cx.isExpectedVersion {
             engine.patch(source: cx.url, variant: variant, destination: destination, gptk: selectedGPTK)
-            showPatchTelemetry = false
             showPatchProgress = true
         } else {
             pendingDestination = destination

@@ -1,0 +1,166 @@
+d3d11: two states that a pipeline depends on make a new one (FineWine)
+
+- Without a pixel shader, the depth stencil state decides whether the pipeline rasterizes
+  at all. A draw with depth on, right after one with depth off, wrote no depth.
+- Without render targets, the rasterizer state says how many samples there are. The pass
+  took that number but the pipeline did not, and a change in between was ignored by both.
+  Two such passes join only with the same number.
+  Direct3D also allows more samples than the GPU has, then it gets the most there are.
+
+Tests: tests/runtime/d3d11-pipeline-cases.c, depth. tests/runtime/d3d11-no-targets.c, samples.
+
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 47c12a4..5ea3504 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -3104,6 +3104,7 @@ public:
+   OMSetDepthStencilState(ID3D11DepthStencilState *pDepthStencilState, UINT StencilRef) override {
+     std::lock_guard<mutex_t> lock(mutex);
+ 
++    const bool was_enabled = DepthStencilEnabled();
+     if (auto expected = com_cast<IMTLD3D11DepthStencilState>(pDepthStencilState)) {
+       state_.OutputMerger.DepthStencilState = expected.ptr();
+     } else {
+@@ -3111,6 +3112,9 @@ public:
+     }
+     state_.OutputMerger.StencilRef = StencilRef;
+     dirty_state.set(DirtyState::DepthStencilState);
++    // FineWine: without a pixel shader this decides whether the pipeline rasterizes at all.
++    if (!state_.ShaderStages[PipelineStage::Pixel].Shader && was_enabled != DepthStencilEnabled())
++      InvalidateRenderPipeline();
+   }
+ 
+   void
+@@ -3139,6 +3143,7 @@ public:
+   RSSetState(ID3D11RasterizerState *pRasterizerState) override {
+     std::lock_guard<mutex_t> lock(mutex);
+ 
++    const uint32_t old_sample_count = EffectiveSampleCount();
+     if (pRasterizerState) {
+       if (auto expected = com_cast<IMTLD3D11RasterizerState>(pRasterizerState)) {
+         if (state_.Rasterizer.RasterizerState == expected.ptr())
+@@ -3162,6 +3167,9 @@ public:
+       state_.Rasterizer.RasterizerState = nullptr;
+       dirty_state.set(DirtyState::RasterizerState);
+     }
++    // FineWine: the sample count belongs to the pass and to the pipeline.
++    if (InRenderPass() && old_sample_count != EffectiveSampleCount())
++      InvalidateCurrentPass();
+   }
+ 
+   void
+@@ -4510,6 +4518,33 @@ public:
+     });
+   }
+ 
++  bool
++  DepthStencilEnabled() {
++    return (state_.OutputMerger.DepthStencilState ? state_.OutputMerger.DepthStencilState : default_depth_stencil_state)
++        ->IsEnabled();
++  }
++
++  bool
++  HasAttachments() {
++    if (state_.OutputMerger.DSV)
++      return true;
++    for (unsigned i = 0; i < state_.OutputMerger.NumRTVs; i++)
++      if (state_.OutputMerger.RTVs[i])
++        return true;
++    return false;
++  }
++
++  /**
++  FineWine: that of the attachments. Rendering without any takes the forced count of the rasterizer state.
++  */
++  uint32_t
++  EffectiveSampleCount() {
++    if (HasAttachments())
++      return state_.OutputMerger.SampleCount;
++    return (state_.Rasterizer.RasterizerState ? state_.Rasterizer.RasterizerState : default_rasterizer_state)
++        ->UAVOnlySampleCount();
++  }
++
+   /**
+   Switch to render encoder and set all states (expect for pipeline state)
+   */
+@@ -4601,12 +4636,10 @@ public:
+           return false;
+         }
+         D3D11_ASSERT(state_.Rasterizer.NumViewports);
+-        IMTLD3D11RasterizerState *state =
+-            state_.Rasterizer.RasterizerState ? state_.Rasterizer.RasterizerState : default_rasterizer_state;
+         auto &viewport = state_.Rasterizer.viewports[0];
+         render_target_width = viewport.Width;
+         render_target_height = viewport.Height;
+-        sample_count = state->UAVOnlySampleCount();
++        sample_count = EffectiveSampleCount();
+         if (!(render_target_width && render_target_height)) {
+           ERR("uav only rendering is enabled but viewport is empty");
+           return false;
+@@ -4771,9 +4804,7 @@ public:
+     Desc.DepthStencilFormat =
+         state_.OutputMerger.DSV ? state_.OutputMerger.DSV->pixelFormat() : WMTPixelFormatInvalid;
+     Desc.TopologyClass = to_metal_primitive_topology(state_.InputAssembler.Topology);
+-    bool ds_enabled =
+-        (state_.OutputMerger.DepthStencilState ? state_.OutputMerger.DepthStencilState : default_depth_stencil_state)
+-            ->IsEnabled();
++    bool ds_enabled = DepthStencilEnabled();
+     // FIXME: corner case: DSV is not bound or missing planar
+     Desc.RasterizationEnabled =
+         (PS || ds_enabled) && (!Desc.SOLayout || Desc.SOLayout->RasterizedStream() != D3D11_SO_NO_RASTERIZED_STREAM);
+@@ -4787,7 +4818,7 @@ public:
+       Desc.GSStripTopology = false;
+     }
+     Desc.IndexBufferFormat = GetPipelineIndexFormat<IndexedDraw>();
+-    Desc.SampleCount = state_.OutputMerger.SampleCount;
++    Desc.SampleCount = EffectiveSampleCount();
+   }
+ 
+   template <bool IndexedDraw>
+diff --git a/src/d3d11/d3d11_state_object.cpp b/src/d3d11/d3d11_state_object.cpp
+index 30732fe..0f74a17 100644
+--- a/src/d3d11/d3d11_state_object.cpp
++++ b/src/d3d11/d3d11_state_object.cpp
+@@ -472,7 +472,13 @@ public:
+ 
+   bool IsScissorEnabled() { return desc_.ScissorEnable; }
+ 
+-  uint32_t UAVOnlySampleCount() { return std::max(1u, desc_.ForcedSampleCount); }
++  // FineWine: the highest count up to the forced one that the GPU has. Direct3D also allows 16.
++  uint32_t UAVOnlySampleCount() {
++    uint32_t count = std::max(1u, desc_.ForcedSampleCount);
++    while (count > 1 && !m_parent->GetMTLDevice().supportsTextureSampleCount(count))
++      count /= 2;
++    return count;
++  }
+ 
+ private:
+   const D3D11_RASTERIZER_DESC2 desc_;
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index a2394b9..740dccf 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -1596,6 +1596,7 @@ ArgumentEncodingContext::isEncoderSignatureMatched(RenderEncoderData *r0, Render
+   };
+   if (!planeMatched(1, r0->depth, r1->depth) || !planeMatched(2, r0->stencil, r1->stencil))
+     return false;
++  bool attached = r0->dsv_planar_flags;
+   for (unsigned i = 0; i < r0->render_target_count; i++) {
+     auto &a0 = r0->colors[i];
+     auto &a1 = r1->colors[i];
+@@ -1605,12 +1606,14 @@ ArgumentEncodingContext::isEncoderSignatureMatched(RenderEncoderData *r0, Render
+       return false;
+     if (!a0.attachment)
+       continue;
++    attached = true;
+     if (a0.store_action != WMTStoreActionStore)
+       return false;
+     if (a1.load_action != WMTLoadActionLoad)
+       return false;
+   }
+-  return true;
++  // FineWine: without attachments the sample count is a property of the pass.
++  return attached || r0->default_raster_sample_count == r1->default_raster_sample_count;
+ }
+ 
+ RenderEncoderColorAttachmentData *

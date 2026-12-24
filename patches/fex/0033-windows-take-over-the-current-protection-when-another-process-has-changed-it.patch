@@ -1,0 +1,238 @@
+Windows: take over the current protection when another process has changed it (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+A memory call of another process on this one is reported by a work item, which any
+thread takes in some time later. FEX stored the protection that the item names. This
+process can have set a newer one since, and two threads can take in two items in the
+wrong order. Then FEX believed the older one for good. The worst case is a page that
+is writable and runs code but counts as read-only: FEX does not check it for changes,
+and old code runs after a write.
+
+An item now only says where something has changed. FEX asks Wine for the protection
+that holds, with the lock that every change of this process holds. A change by
+another process after that brings an item of its own. HandleSectionMap does the same
+for new views. This replaces LockMemoryCall of 0030 and covers VirtualProtectEx,
+VirtualAllocEx and VirtualFreeEx.
+
+The item for a decommit of a whole allocation has no size, because Wine reports none.
+It stands for the allocation that is there now. If that was released since, the release
+has a notice of its own, with a size.
+
+Test: tests/runtime/code-late-notice.c, case protect, 3 runs each for x64 and 32-bit
+on an M3 Pro. Before, one late item was enough: 297,800 to 299,600 of 300,000 calls
+ran old code. After, none.
+Case decommit, 3 runs each for x64 and 32-bit: without the part for items without a size,
+400 of 400 calls ran code that was gone. After, all of them fault. New code that the other
+process writes after a new commit ran in both cases: a commit has an item with a size.
+
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index ea9848d..ce892c5 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -145,7 +145,7 @@ struct ThreadCPUArea {
+ struct FrontendThreadData {
+   FEX::Windows::ScopedHandle ThreadHandle;
+   bool InLockedRWXRead {};
+-  // FineWine: while the thread takes in what other processes did to this one's memory (see LockMemoryCall).
++  // FineWine: while the thread takes in what other processes did to this one's memory (see HandleWorkItem).
+   bool InCrossProcessWork {};
+   // FineWine: see ExitSuspender.
+   bool SuspendedForExit {};
+@@ -185,15 +185,17 @@ FrontendThreadData* GetFrontendThreadData(FEXCore::Core::InternalThreadState* Th
+ // FineWine: a memory call of this process is announced before and after it, by the thread that makes it, and holds the lock
+ // in between. For one of another process there are two work items. Any two threads can get them, at any time after the
+ // call, and either can be missing. A lock kept from the one to the other would be held by a thread that goes on running
+-// the program, for good if the second one does not come. The first item is of no use, so all is done with the second.
+-// Returns false if there is nothing to do.
+-bool LockMemoryCall(FEXCore::Core::InternalThreadState* Thread, bool After) {
+-  const bool CrossProcess = Thread && GetFrontendThreadData(Thread)->InCrossProcessWork;
+-  if (CrossProcess && !After) {
++// the program, for good if the second one does not come. So all is done with the second. What it says can be older than
++// what this process has set since, so only the address counts.
++// Returns true if this was a work item.
++bool HandleWorkItem(void* Address, SIZE_T Size, bool After, NTSTATUS Status) {
++  auto* Thread = GetCPUArea().ThreadState();
++  if (!Thread || !GetFrontendThreadData(Thread)->InCrossProcessWork) {
+     return false;
+   }
+-  if (CrossProcess || !After) {
+-    ThreadCreationMutex.lock();
++  if (After && Status == STATUS_SUCCESS) {
++    std::scoped_lock Lock(ThreadCreationMutex);
++    InvalidationTracker->HandleForeignChange(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size));
+   }
+   return true;
+ }
+@@ -1201,7 +1203,12 @@ void NotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot, BOOL
+     return;
+   }
+ 
+-  if (LockMemoryCall(GetCPUArea().ThreadState(), After) && After) {
++  if (HandleWorkItem(Address, Size, After, Status)) {
++    return;
++  }
++  if (!After) {
++    ThreadCreationMutex.lock();
++  } else {
+     // MEM_RESET(_UNDO) ignores the passed permissions.
+     // MEM_RESERVE doesn't actually allow anything to use the memory.
+     const bool WasSuccess = Status == STATUS_SUCCESS;
+@@ -1223,10 +1230,11 @@ void NotifyMemoryFree(void* Address, SIZE_T Size, ULONG FreeType, BOOL After, NT
+   }
+ 
+   static FEX::Windows::InvalidationTracker::AllocationRange WholeAllocation; // Protected by ThreadCreationMutex.
+-  if (!LockMemoryCall(GetCPUArea().ThreadState(), After)) {
++  if (HandleWorkItem(Address, Size, After, Status)) {
+     return;
+   }
+   if (!After) {
++    ThreadCreationMutex.lock();
+     WholeAllocation = Size ? FEX::Windows::InvalidationTracker::AllocationRange {} :
+                              InvalidationTracker->QueryAllocationRange(reinterpret_cast<uint64_t>(Address));
+   } else {
+@@ -1247,7 +1255,12 @@ void NotifyMemoryProtect(void* Address, SIZE_T Size, ULONG NewProt, BOOL After,
+     return;
+   }
+ 
+-  if (LockMemoryCall(GetCPUArea().ThreadState(), After) && After) {
++  if (HandleWorkItem(Address, Size, After, Status)) {
++    return;
++  }
++  if (!After) {
++    ThreadCreationMutex.lock();
++  } else {
+     if (!Status) {
+       InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), NewProt);
+     }
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index be037a0..46fe47e 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -235,6 +235,25 @@ bool InvalidationTracker::HandleSectionMap(uint64_t Address, uint64_t Size) {
+   return IsImage;
+ }
+ 
++void InvalidationTracker::HandleForeignChange(uint64_t Address, uint64_t Size) {
++  // The caller holds the lock that every change of this process holds. A newer one of another process has a notice of its own.
++  if (!Size) {
++    // Only MEM_DECOMMIT of a whole allocation comes without its size. If that has been released since, there is nothing to
++    // take over: a release is always reported with the size.
++    const auto Whole = QueryAllocationRange(Address);
++    Address = Whole.Base;
++    Size = Whole.Size;
++  }
++  const uint64_t End = Address + Size;
++  MEMORY_BASIC_INFORMATION Info;
++  while (Address < End &&
++         !NtQueryVirtualMemory(NtCurrentProcess(), reinterpret_cast<void*>(Address), MemoryBasicInformation, &Info, sizeof(Info), nullptr)) {
++    const uint64_t RegionEnd = std::min<uint64_t>(End, reinterpret_cast<uint64_t>(Info.BaseAddress) + Info.RegionSize);
++    HandleMemoryProtectionNotification(Address, RegionEnd - Address, Info.State == MEM_COMMIT ? Info.Protect : PAGE_NOACCESS);
++    Address = RegionEnd;
++  }
++}
++
+ InvalidationTracker::AllocationRange InvalidationTracker::QueryAllocationRange(uint64_t Address) {
+   MEMORY_BASIC_INFORMATION Info;
+   if (NtQueryVirtualMemory(NtCurrentProcess(), reinterpret_cast<void*>(Address), MemoryBasicInformation, &Info, sizeof(Info), nullptr) ||
+diff --git a/Source/Windows/Common/InvalidationTracker.h b/Source/Windows/Common/InvalidationTracker.h
+index 497ee36..66c2626 100644
+--- a/Source/Windows/Common/InvalidationTracker.h
++++ b/Source/Windows/Common/InvalidationTracker.h
+@@ -36,6 +36,8 @@ public:
+   // InvalidateAlignedInterval needed. Takes no lock other than IntervalsLock.
+   // NOTE: Must be called after the read, never before or during it.
+   bool ReadCanChangeCode(uint64_t Address, uint64_t Size);
++  // FineWine: another process has changed this memory some time ago. Takes over what holds now.
++  void HandleForeignChange(uint64_t Address, uint64_t Size);
+   void InvalidateAlignedInterval(uint64_t Address, uint64_t Size, bool Free);
+   void ReprotectRWXIntervals(uint64_t Address, uint64_t Size);
+   bool HandleRWXAccessViolation(FEXCore::Core::InternalThreadState* Thread, uint64_t HostPC, uint64_t FaultAddress);
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index ca32647..93adb10 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -120,7 +120,7 @@ WOW64_CONTEXT* GetWow64Context() {
+ // rings the doorbell, and the thread suspends itself when it is ready. A thread suspended with a lock of the emulator
+ // stops every other one that needs the lock, and whoever suspended it if that is one of them. So a thread is marked
+ // with InSyscallCallback, as ntdll does for x64, for as long as it holds or waits for one. Marks are counted. Whoever
+-// takes a lock also releases it, so they always belong to the thread that runs (see LockMemoryCall).
++// takes a lock also releases it, so they always belong to the thread that runs (see HandleWorkItem).
+ void BlockSuspend() {
+   if (auto* Area = TLS {NtCurrentTeb()}.CpuArea()) {
+     ++Area->InSyscallCallback;
+@@ -204,7 +204,7 @@ struct FrontendThreadData {
+   FEX::Windows::ScopedHandle ThreadHandle;
+   EXCEPTION_RECORD TmpRecord {};
+   bool InLockedRWXRead {};
+-  // FineWine: while the thread takes in what other processes did to this one's memory (see LockMemoryCall).
++  // FineWine: while the thread takes in what other processes did to this one's memory (see HandleWorkItem).
+   bool InCrossProcessWork {};
+   // FineWine: see ExitSuspender.
+   bool SuspendedForExit {};
+@@ -263,15 +263,17 @@ FrontendThreadData* GetFrontendThreadData(FEXCore::Core::InternalThreadState* Th
+ // FineWine: a memory call of this process is announced before and after it, by the thread that makes it, and holds the lock
+ // in between. For one of another process there are two work items. Any two threads can get them, at any time after the
+ // call, and either can be missing. A lock kept from the one to the other would be held by a thread that goes on running
+-// the program, for good if the second one does not come. The first item is of no use, so all is done with the second.
+-// Returns false if there is nothing to do.
+-bool LockMemoryCall(FEXCore::Core::InternalThreadState* Thread, bool After) {
+-  const bool CrossProcess = Thread && GetFrontendThreadData(Thread)->InCrossProcessWork;
+-  if (CrossProcess && !After) {
++// the program, for good if the second one does not come. So all is done with the second. What it says can be older than
++// what this process has set since, so only the address counts.
++// Returns true if this was a work item.
++bool HandleWorkItem(void* Address, SIZE_T Size, bool After, NTSTATUS Status) {
++  auto* Thread = GetTLS().ThreadState();
++  if (!Thread || !GetFrontendThreadData(Thread)->InCrossProcessWork) {
+     return false;
+   }
+-  if (CrossProcess || !After) {
+-    ThreadCreationMutex.lock();
++  if (After && Status == STATUS_SUCCESS) {
++    std::scoped_lock Lock(ThreadCreationMutex);
++    InvalidationTracker->HandleForeignChange(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size));
+   }
+   return true;
+ }
+@@ -1130,7 +1132,12 @@ void BTCpuNotifyMemoryDirty(void* Address, SIZE_T Size) {
+ }
+ 
+ void BTCpuNotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot, BOOL After, ULONG Status) {
+-  if (LockMemoryCall(GetTLS().ThreadState(), After) && After) {
++  if (HandleWorkItem(Address, Size, After, Status)) {
++    return;
++  }
++  if (!After) {
++    ThreadCreationMutex.lock();
++  } else {
+     // MEM_RESET(_UNDO) ignores the passed permissions.
+     // MEM_RESERVE doesn't actually allow anything to use the memory.
+     const bool WasSuccess = Status == STATUS_SUCCESS;
+@@ -1147,7 +1154,12 @@ void BTCpuNotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot,
+ }
+ 
+ void BTCpuNotifyMemoryProtect(void* Address, SIZE_T Size, ULONG NewProt, BOOL After, ULONG Status) {
+-  if (LockMemoryCall(GetTLS().ThreadState(), After) && After) {
++  if (HandleWorkItem(Address, Size, After, Status)) {
++    return;
++  }
++  if (!After) {
++    ThreadCreationMutex.lock();
++  } else {
+     if (!Status) {
+       InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), NewProt);
+     }
+@@ -1157,10 +1169,11 @@ void BTCpuNotifyMemoryProtect(void* Address, SIZE_T Size, ULONG NewProt, BOOL Af
+ 
+ void BTCpuNotifyMemoryFree(void* Address, SIZE_T Size, ULONG FreeType, BOOL After, ULONG Status) {
+   static FEX::Windows::InvalidationTracker::AllocationRange WholeAllocation; // Protected by ThreadCreationMutex.
+-  if (!LockMemoryCall(GetTLS().ThreadState(), After)) {
++  if (HandleWorkItem(Address, Size, After, Status)) {
+     return;
+   }
+   if (!After) {
++    ThreadCreationMutex.lock();
+     WholeAllocation = Size ? FEX::Windows::InvalidationTracker::AllocationRange {} :
+                              InvalidationTracker->QueryAllocationRange(reinterpret_cast<uint64_t>(Address));
+   } else {

@@ -1,31 +1,8 @@
-# support.yml — the FineWine runtime on its own, from a `support/<line>` branch.
-#
-# Pushing to a branch such as `support/3.3.x` builds the FineWine runtime alone (no app, no
-# patcher) with build-finewine-full.yml (`target: runtime`, which takes hours) and publishes it
-# as a release of its own:
-#
-#   * tag/name:  support_<line>_<yyyymmdd>.<run>  /  "FineWine runtime (support/<line>, …)"
-#   * assets:    <runtime id>.tar.xz, SHA256SUMS.txt
-#
-# The runtime's id is finewine-<wine version>-support-<line>-<yyyymmdd>.<run>, so it never
-# clashes with the runtime of a full release or of another support build. FineWine.app lists
-# it under Settings → Wine Runtimes, where it can be downloaded and chosen for a prefix.
-#
-# The release is never marked latest and has no app zip, so the app's update check passes over
-# it; "latest" stays the newest full release (release.yml). Every push makes a new release, so
-# the tag is unique and immutable releases are no obstacle. No release-notes generator,
-# announcements or wiki: those are for full releases.
-#
-# The workflow that runs is the one on the pushed branch: a support branch needs this file,
-# build-finewine-full.yml with its `target` input, and scripts/build-finewine-runtime.sh with
-# the RUNTIME_VERSION naming.
+# This fork publishes support builds only on manual dispatch.
 
 name: support
 
 on:
-  push:
-    branches:
-      - 'support/**'
   workflow_dispatch: # on a support/* branch: publish its runtime again without a push
 
 permissions:

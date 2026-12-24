@@ -1,0 +1,33 @@
+JIT: a translation can start over from every place (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+When a translation outgrows its buffer, or a branch in it is out of reach, FEX
+jumps back to the start of EmitJITCode with a SetJump of its own. The compiler
+did not know that this function returns twice. It gave the stack slot of the
+parameter IR to another value in the last part of EmitJITCode, where the exits
+and the table of guest addresses are written. A jump back from there read that
+value as the IR, and the program ended with an access violation.
+
+Declare SetJump as a function that returns twice, as setjmp is.
+
+Test: tests/runtime/code-outgrow.c, x64 on an M3 Pro. Without this patch and 0045 it
+ended with an access violation in 5 of 6 runs, with this one alone in 4 of 5 (one hung),
+with 0045 alone in 8 of 8, in EmitJITCode. With both all 22 passed. 32-bit programs did not
+show it.
+
+diff --git a/FEXCore/include/FEXCore/Utils/LongJump.h b/FEXCore/include/FEXCore/Utils/LongJump.h
+index df8e4b7..32161fa 100644
+--- a/FEXCore/include/FEXCore/Utils/LongJump.h
++++ b/FEXCore/include/FEXCore/Utils/LongJump.h
+@@ -33,7 +33,9 @@ struct JumpBuf {
+ };
+ #endif
+ 
+-[[nodiscard]] FEX_DEFAULT_VISIBILITY uint64_t SetJump(JumpBuf& Buffer);
++// FineWine: without returns_twice the compiler may give the stack slot of a value that SetJump's caller reads again after a jump
++// back to something else in between.
++[[nodiscard, gnu::returns_twice]] FEX_DEFAULT_VISIBILITY uint64_t SetJump(JumpBuf& Buffer);
+ [[noreturn]] FEX_DEFAULT_VISIBILITY void LongJump(const JumpBuf& Buffer, uint64_t Value);
+ FEX_DEFAULT_VISIBILITY void ManuallyLoadJumpBuf(const JumpBuf& Buffer, uint64_t Value, uint64_t* GPRs, __uint128_t* FPRs, uint64_t* PC);
+ } // namespace FEXCore::UncheckedLongJump

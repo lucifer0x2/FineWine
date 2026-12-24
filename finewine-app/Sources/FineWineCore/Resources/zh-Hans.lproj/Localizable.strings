@@ -62,7 +62,7 @@
 "main.program_count_single" = "1 个程序";
 "main.program_count_multiple" = "%lld 个程序";
 "main.add_runtime_title" = "添加 Wine 运行时";
-"main.add_runtime_desc" = "FineWine 使用 Wine 运行时启动 Windows 程序，而此应用中没有内置运行时。请重新下载 FineWine，或添加 FineWine 运行时文件夹。无法使用 CrossOver 的 Wine。";
+"main.add_runtime_desc" = "请选择可信的本地 Wine 运行时文件夹。此版本未内置运行时。";
 "main.add_runtime_btn" = "添加运行时…";
 "main.first_prefix_title" = "创建首个容器";
 "main.first_prefix_desc" = "容器是一个独立的 Windows 环境。每个游戏或程序都可以拥有自己的容器和专属配置。";
@@ -91,7 +91,6 @@
 "settings.remove_external_msg" = "FineWine 将不再使用该文件夹，原文件夹不会被删除。";
 "settings.remove_users_prefix" = " 以下容器正在使用该运行时，需要重新指定运行时：%@。";
 "settings.discord_card" = "Discord 状态";
-"settings.discord_footnote" = "活动会显示在 FineWine 自己的 Discord 应用程序下。若要改用你自己的（Discord 会显示它的名称和图片），请在 discord.com/developers 创建一个并将其 Application ID 粘贴到这里；留空则使用 FineWine 的。除了这台 Mac 上的 Discord 应用，不会向任何地方发送内容。";
 "settings.discord_toggle_title" = "在 Discord 中显示正在玩的游戏";
 "settings.discord_toggle_desc" = "当从 FineWine 启动的程序运行时，其名称与运行时间将作为 Discord 活动状态展示。Wine 自带工具及安装包不会被显示。";
 "settings.discord_app_id" = "Application ID";
@@ -630,76 +629,8 @@
 "snapshot.err_other_prefix" = "该快照属于另一个前缀。";
 "snapshot.err_damaged" = "快照不完整或已损坏：其前缀副本中没有 FineWine 设置文件。";
 "snapshot.err_outside" = "该文件夹不是 FineWine 的快照，因此未作改动。";
-"settings.discord_app_id_placeholder" = "FineWine 默认（留空）";
 
-/* Updates of FineWine itself */
 "app.close" = "关闭";
-"update.window_title" = "FineWine 更新";
-"update.check_menu" = "检查更新…";
-"update.banner_title" = "有可用更新";
-"update.card" = "更新";
-"update.card_footnote" = "FineWine 会查看其在 GitHub 上的发布页面。不会发送任何关于你或这台 Mac 的信息。更新会替换应用及其中的 Wine 运行时；你的前缀、游戏和设置不受影响。";
-"update.channel_label" = "更新通道";
-"update.channel_detail" = "正式版：仅限已完成的版本。测试版：即将推出内容的测试构建，以及正式版。每夜版：所有自动构建、测试版和正式版；测试最少。";
-"update.channel_release" = "正式版";
-"update.channel_beta" = "测试版";
-"update.channel_nightly" = "每夜版";
-"update.automatic_title" = "自动检查更新";
-"update.automatic_desc" = "FineWine 启动后不久检查一次，运行期间每六小时检查一次。";
-"update.current_build" = "当前构建：%@";
-"update.check_now" = "立即检查";
-"update.view" = "查看更新";
-"update.checking" = "正在检查更新…";
-"update.never_checked" = "尚未检查。";
-"update.last_checked" = "上次检查：%@";
-"update.status_available" = "可用：%@";
-"update.up_to_date_title" = "FineWine 已是最新";
-"update.up_to_date_detail" = "%@通道上没有比当前构建更新的版本。";
-"update.available_title" = "FineWine 有新版本可用";
-"update.no_notes" = "此发布没有说明。";
-"update.programs_running_note" = "有程序正在某个前缀中运行。它们依靠 FineWine 内的 Wine 运行时运行，因此安装更新前会被关闭。请先保存游戏。";
-"update.skip" = "跳过此版本";
-"update.skip_help" = "FineWine 不会再自行提示此版本。“立即检查”仍会显示它。";
-"update.open_page" = "发布页面";
-"update.open_releases" = "所有发布";
-"update.later" = "稍后";
-"update.install" = "安装更新";
-"update.install_closing" = "关闭程序并安装";
-"update.try_again" = "重试";
-"update.downloading_title" = "正在下载更新";
-"update.installing_title" = "正在安装更新";
-"update.download_progress" = "%@ / %@（%lld%%）";
-"update.failed_title" = "无法安装更新";
-"update.log_downloading" = "正在下载 %@（%@）";
-"update.log_downloaded" = "下载完成。";
-"update.log_fetching_checksums" = "正在获取发布的校验和。";
-"update.log_verifying" = "正在校验下载内容。";
-"update.log_no_checksum" = "此发布未列出该文件的校验和；将跳过这项检查继续。";
-"update.log_checksum_ok" = "校验和一致（SHA-256 %@…）。";
-"update.log_unpacking" = "正在解压。";
-"update.log_checking_signature" = "正在检查应用的签名。";
-"update.log_unpacked" = "已解压 FineWine %@。";
-"update.log_closing_programs" = "正在关闭运行中的程序。";
-"update.log_replacing" = "正在替换 %@";
-"update.log_replaced" = "新版本已就位；旧版本已移到废纸篓。";
-"update.log_relaunching" = "正在启动新版本。";
-"update.log_cancelled" = "下载已取消。";
-"update.log_failed" = "失败：%@";
-"update.err_rate_limited" = "GitHub 目前不响应来自此网络的更新检查（请求过多）。请稍后再试。";
-"update.err_feed_status" = "GitHub 对更新检查返回了错误（%lld）。";
-"update.err_download_status" = "下载失败（%lld）。";
-"update.err_checksum" = "下载的 %@ 已损坏：其校验和与发布中的不一致。未安装任何内容。";
-"update.err_unpack" = "无法解压更新：%@";
-"update.err_no_app" = "下载内容中没有应用。";
-"update.err_wrong_app" = "下载内容不是 FineWine（而是 %@）。";
-"update.err_needs_macos" = "此更新需要 macOS %@ 或更高版本。";
-"update.err_signature" = "更新的签名不完整：%@";
-"update.err_signature_blocked" = "更新的签名校验失败（%@）。此 Mac 上的安全或杀毒软件可能在解压期间拦截或隔离了 Wine 的 Windows 文件——请尝试将 FineWine 添加到实时扫描排除列表，或在更新时暂时关闭扫描。";
-"update.err_not_writable" = "FineWine 无法写入 %@。请将 FineWine 移到你可以修改的文件夹（例如“应用程序”），或从发布页面手动安装更新。";
-"update.err_replace" = "无法将新版本放置到位：%@。你原来的版本已恢复原位。";
-"update.err_not_an_app" = "这份 FineWine 不是作为应用运行的，因此无法替换自身。";
-"update.err_translocated" = "由于是直接从下载位置打开的，macOS 正在从临时位置运行 FineWine。请将 FineWine 移到“应用程序”，从那里打开后再更新。";
-"update.err_programs_running" = "仍有程序在某个前缀中运行。";
 
 /* Importing a CrossOver bottle */
 "bottle.import_btn" = "导入 CrossOver 容器…";
@@ -982,22 +913,8 @@
 "profile.detail_dll_overrides" = "DLL 覆盖";
 "profile.detail_environment" = "环境变量";
 
-/* Runtimes from the releases page, the kept runtime on update, and the newer-runtime question */
-"runtime_dl.title" = "FineWine 发布页面上的运行环境";
+/* Local runtime selection */
 "runtime_dl.refresh" = "刷新";
-"runtime_dl.none" = "尚未发布任何运行环境。";
-"runtime_dl.err_list" = "无法读取发布页面：%@";
-"runtime_dl.support" = "支持版本";
-"runtime_dl.installing" = "正在安装…";
-"runtime_dl.installed" = "已安装";
-"runtime_dl.download" = "下载";
-"runtime_dl.err_install" = "无法安装运行环境 “%@”";
-"runtime_dl.err_bad_archive" = "“%@” 不是 FineWine 运行环境归档。";
-"runtime_dl.err_unpack" = "无法解压运行环境归档：%@";
-"runtime_dl.log_unpacking" = "正在解压运行环境";
-"runtime_dl.log_installed" = "已安装 %@";
-"update.log_runtime_kept" = "已为使用此 FineWine 运行环境（%@）的前缀保留该运行环境";
-"update.err_runtime_keep" = "无法保留此 FineWine 的运行环境，因此未替换任何内容：%@";
 "runtime_upgrade.title" = "为 “%@” 使用最新的运行环境？";
 "runtime_upgrade.message" = "此前缀使用 %@。FineWine 现已带有更新的 %@。原本正常的程序在新运行环境中可能表现不同；旧运行环境仍保持安装，可在配置中切换回去。";
 "runtime_upgrade.upgrade" = "使用最新";
@@ -1043,7 +960,6 @@
 "shell.add_profile" = "从此容器创建配置档案";
 "shell.add_section_profiles" = "配置档案与标签";
 "shell.add_tag" = "新建标签";
-"shell.add_runtime_download" = "下载运行时";
 "shell.change_runtime" = "更改运行时…";
 "shell.manage_runtimes" = "管理运行时…";
 "shell.location_help" = "存放于 %@";
@@ -1207,7 +1123,7 @@
 "runtime_regen.change_repo" = "更改…";
 "runtime_regen.choose_custom_dest" = "为运行时选择目标文件夹";
 "runtime_regen.choose_folder" = "选择…";
-"runtime_regen.choose_repo" = "选择 Endfield_FineWine 仓库";
+"runtime_regen.choose_repo" = "选择 FineWine Local 仓库";
 "runtime_regen.completed" = "已成功完成。";
 "runtime_regen.console_output" = "控制台输出";
 "runtime_regen.custom_folder" = "自定义文件夹…";
@@ -1222,7 +1138,7 @@
 "runtime_regen.locate_repo" = "定位仓库…";
 "runtime_regen.mode_card" = "重建操作";
 "runtime_regen.repo_card" = "源仓库";
-"runtime_regen.repo_not_found" = "未能自动找到 Endfield_FineWine 仓库，请手动定位仓库文件夹。";
+"runtime_regen.repo_not_found" = "未能自动找到 FineWine Local 仓库，请手动定位仓库文件夹。";
 "runtime_regen.row_button" = "重建";
 "runtime_regen.start_button" = "重建并放置运行时";
 "runtime_regen.starting" = "正在开始重建…";
@@ -1334,7 +1250,7 @@
 "error.out_of_memory" = "内存不足。";
 "error.copy_failed" = "无法拷贝“%@”：%@。";
 "error.runtime_cant_use" = "无法使用运行时“%@”：%@";
-"error.regen_bad_repo" = "“%@”不是有效的 Endfield_FineWine 仓库。";
+"error.regen_bad_repo" = "“%@”不是有效的 FineWine Local 仓库。";
 "error.regen_no_package" = "在 %@ 未找到已打包的运行时。请先运行“重新生成并打包”。";
 "error.regen_no_manifest" = "构建已完成，但未在 %@ 生成 runtime.json。";
 "error.regen_destination" = "目标位置不可用，或磁盘已断开连接。";
@@ -1444,7 +1360,6 @@
 "about.channel" = "通道";
 "about.channel_dev" = "开发版";
 "about.commit" = "提交";
-"about.view_commit" = "在 GitHub 上查看此提交";
 "about.built" = "构建时间";
 "about.macos_minimum" = "运行环境";
 "about.macos_or_later" = "macOS %@ 或更高版本";

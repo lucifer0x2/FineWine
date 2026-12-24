@@ -62,7 +62,7 @@
 "main.program_count_single" = "1 program";
 "main.program_count_multiple" = "%lld programs";
 "main.add_runtime_title" = "Add a Wine runtime";
-"main.add_runtime_desc" = "FineWine runs Windows programs with a Wine runtime, and this copy of the app has none inside. Download FineWine again, or add a FineWine runtime folder. CrossOver's Wine can't be used.";
+"main.add_runtime_desc" = "Choose a trusted local Wine runtime folder. This copy has no bundled runtime.";
 "main.add_runtime_btn" = "Add Runtime…";
 "main.first_prefix_title" = "Create your first prefix";
 "main.first_prefix_desc" = "A prefix is a self-contained Windows environment. Each game or program can have its own, with its own settings.";
@@ -91,12 +91,10 @@
 "settings.remove_external_msg" = "FineWine will forget this folder; the folder itself is not deleted.";
 "settings.remove_users_prefix" = " These prefixes use it and will need another runtime: %@.";
 "settings.discord_card" = "Discord";
-"settings.discord_footnote" = "The activity appears under FineWine’s own Discord application. To use your own instead (its name and picture are what Discord shows), make one at discord.com/developers and paste its Application ID here; leave it empty for FineWine’s. Nothing is sent anywhere but to the Discord app on this Mac.";
 "settings.discord_toggle_title" = "Show what I'm playing in Discord";
 "settings.discord_toggle_desc" = "While a program started from FineWine is running, its name is your Discord activity, with how long you have been playing. Wine's own tools and installers are never shown.";
 "settings.discord_app_id" = "Application ID";
 "settings.discord_auto_title" = "Automatically match game Application ID";
-"settings.discord_auto_desc" = "Uses the Discord Application ID of the game you are currently playing, or FineWine’s if no match is found.";
 "settings.discord_auto_badge" = "Automatic";
 "settings.discord_choose_btn" = "Choose…";
 "settings.discord_picker_title" = "Choose Discord Application";
@@ -105,7 +103,6 @@
 "settings.discord_picker_empty" = "No matching applications.";
 "settings.discord_picker_refresh" = "Refresh";
 "settings.discord_picker_retry" = "Try Again";
-"settings.discord_picker_use_builtin" = "Use FineWine’s";
 "settings.discord_status_off" = "Turned off.";
 "settings.discord_status_needed" = "Needed before anything can be shown.";
 "settings.discord_status_ready" = "Ready. Nothing is being played.";
@@ -685,76 +682,8 @@
 "snapshot.err_other_prefix" = "That snapshot is of another prefix.";
 "snapshot.err_damaged" = "The snapshot is incomplete or damaged: its copy of the prefix has no FineWine settings file.";
 "snapshot.err_outside" = "That folder isn’t one of FineWine’s snapshots, so it was left alone.";
-"settings.discord_app_id_placeholder" = "FineWine’s (leave empty)";
 
-/* Updates of FineWine itself */
 "app.close" = "Close";
-"update.window_title" = "FineWine Update";
-"update.check_menu" = "Check for Updates…";
-"update.banner_title" = "An update is available";
-"update.card" = "Updates";
-"update.card_footnote" = "FineWine looks at its releases page on GitHub. Nothing about you or this Mac is sent. An update replaces the app and the Wine runtime inside it; your prefixes, games and settings are not touched.";
-"update.channel_label" = "Update channel";
-"update.channel_detail" = "Release: finished versions only. Beta: test builds of what is coming, and releases. Nightly: every automated build, betas and releases; the least tested.";
-"update.channel_release" = "Release";
-"update.channel_beta" = "Beta";
-"update.channel_nightly" = "Nightly";
-"update.automatic_title" = "Check for updates automatically";
-"update.automatic_desc" = "Shortly after FineWine starts, and every six hours while it runs.";
-"update.current_build" = "This build: %@";
-"update.check_now" = "Check Now";
-"update.view" = "View Update";
-"update.checking" = "Checking for updates…";
-"update.never_checked" = "Not checked yet.";
-"update.last_checked" = "Last checked %@.";
-"update.status_available" = "Available: %@";
-"update.up_to_date_title" = "FineWine is up to date";
-"update.up_to_date_detail" = "There is nothing newer than this build on the %@ channel.";
-"update.available_title" = "A new version of FineWine is available";
-"update.no_notes" = "This release has no description.";
-"update.programs_running_note" = "Programs are running in a prefix. They run from the Wine runtime inside FineWine, so they are shut down before the update is installed. Save your game first.";
-"update.skip" = "Skip This Version";
-"update.skip_help" = "FineWine will not bring this version up again by itself. Check Now still shows it.";
-"update.open_page" = "Release Page";
-"update.open_releases" = "All Releases";
-"update.later" = "Later";
-"update.install" = "Install Update";
-"update.install_closing" = "Shut Down Programs and Install";
-"update.try_again" = "Try Again";
-"update.downloading_title" = "Downloading the update";
-"update.installing_title" = "Installing the update";
-"update.download_progress" = "%@ of %@ (%lld%%)";
-"update.failed_title" = "The update could not be installed";
-"update.log_downloading" = "Downloading %@ (%@)";
-"update.log_downloaded" = "Download finished.";
-"update.log_fetching_checksums" = "Fetching the release's checksums.";
-"update.log_verifying" = "Checking the download.";
-"update.log_no_checksum" = "The release lists no checksum for this file; continuing without that check.";
-"update.log_checksum_ok" = "Checksum matches (SHA-256 %@…).";
-"update.log_unpacking" = "Unpacking.";
-"update.log_checking_signature" = "Checking the app's signature.";
-"update.log_unpacked" = "Unpacked FineWine %@.";
-"update.log_closing_programs" = "Shutting down the programs that are running.";
-"update.log_replacing" = "Replacing %@";
-"update.log_replaced" = "The new version is in place; the previous one is in the Trash.";
-"update.log_relaunching" = "Starting the new version.";
-"update.log_cancelled" = "Download cancelled.";
-"update.log_failed" = "Failed: %@";
-"update.err_rate_limited" = "GitHub is not answering update checks from this network right now (too many requests). Try again in a while.";
-"update.err_feed_status" = "GitHub answered the update check with an error (%lld).";
-"update.err_download_status" = "The download failed (%lld).";
-"update.err_checksum" = "The download of %@ is damaged: its checksum does not match the release's. Nothing was installed.";
-"update.err_unpack" = "The update could not be unpacked: %@";
-"update.err_no_app" = "The download has no app in it.";
-"update.err_wrong_app" = "The download is not FineWine (it is %@).";
-"update.err_needs_macos" = "This update needs macOS %@ or later.";
-"update.err_signature" = "The update's signature is not intact: %@";
-"update.err_signature_blocked" = "The update's signature check failed (%@). Security or antivirus software on this Mac may be blocking or quarantining Wine's Windows files during unpack—try excluding FineWine from real-time scanning or pausing it while updating.";
-"update.err_not_writable" = "FineWine cannot write to %@. Move FineWine to a folder you can change, such as Applications, or install the update by hand from the releases page.";
-"update.err_replace" = "The new version could not be put in place: %@. The version you had is back where it was.";
-"update.err_not_an_app" = "This copy of FineWine is not running from an app, so it cannot replace itself.";
-"update.err_translocated" = "macOS is running FineWine from a temporary place because it was opened straight from where it was downloaded. Move FineWine to Applications, open it from there, and update again.";
-"update.err_programs_running" = "Programs are still running in a prefix.";
 
 /* Importing a CrossOver bottle */
 "bottle.import_btn" = "Import CrossOver Bottle…";
@@ -822,8 +751,8 @@
 "runtime_regen.has_packaged" = "Runtime Packaged";
 "runtime_regen.has_built" = "Wine Compiled";
 "runtime_regen.change_repo" = "Change…";
-"runtime_regen.choose_repo" = "Choose Endfield_FineWine Repository";
-"runtime_regen.repo_not_found" = "Endfield_FineWine repository not found automatically. Please locate the repository folder.";
+"runtime_regen.choose_repo" = "Choose FineWine Local Repository";
+"runtime_regen.repo_not_found" = "FineWine Local repository not found automatically. Please locate the repository folder.";
 "runtime_regen.locate_repo" = "Locate Repository…";
 "runtime_regen.mode_card" = "Regeneration Action";
 "runtime_regen.destination_card" = "Destination Location";
@@ -1176,22 +1105,8 @@
 "editor.restored" = "Put back the version from %@.";
 "editor.err_save" = "Couldn't save: %@";
 
-/* Runtimes from the releases page, the kept runtime on update, and the newer-runtime question */
-"runtime_dl.title" = "Runtimes on FineWine's releases page";
+/* Local runtime selection */
 "runtime_dl.refresh" = "Refresh";
-"runtime_dl.none" = "No runtimes are published yet.";
-"runtime_dl.err_list" = "The releases page could not be read: %@";
-"runtime_dl.support" = "Support build";
-"runtime_dl.installing" = "Installing…";
-"runtime_dl.installed" = "Installed";
-"runtime_dl.download" = "Download";
-"runtime_dl.err_install" = "The runtime “%@” could not be installed";
-"runtime_dl.err_bad_archive" = "“%@” is not a FineWine runtime archive.";
-"runtime_dl.err_unpack" = "The runtime archive could not be unpacked: %@";
-"runtime_dl.log_unpacking" = "Unpacking the runtime";
-"runtime_dl.log_installed" = "Installed %@";
-"update.log_runtime_kept" = "Kept the runtime of this FineWine (%@) for the prefixes that use it";
-"update.err_runtime_keep" = "This FineWine's runtime could not be kept, so nothing was replaced: %@";
 "runtime_upgrade.title" = "Use the newest runtime for “%@”?";
 "runtime_upgrade.message" = "This prefix uses %@. FineWine now has %@, which is newer. Programs that worked may behave differently on a new runtime; the older runtime stays installed, and Configuration can switch back.";
 "runtime_upgrade.upgrade" = "Use the Newest";
@@ -1237,7 +1152,6 @@
 "shell.add_profile" = "Profile from This Prefix";
 "shell.add_section_profiles" = "Profiles and Tags";
 "shell.add_tag" = "New Tag";
-"shell.add_runtime_download" = "Download a Runtime";
 "shell.change_runtime" = "Change Runtime…";
 "shell.manage_runtimes" = "Manage Runtimes…";
 "shell.location_help" = "Kept in %@";
@@ -1387,7 +1301,7 @@
 "error.out_of_memory" = "Out of memory.";
 "error.copy_failed" = "“%@” couldn't be copied: %@.";
 "error.runtime_cant_use" = "The runtime “%@” can't be used: %@";
-"error.regen_bad_repo" = "“%@” is not a valid Endfield_FineWine repository.";
+"error.regen_bad_repo" = "“%@” is not a valid FineWine Local repository.";
 "error.regen_no_package" = "No packaged runtime found at %@. Please run Regenerate & Package first.";
 "error.regen_no_manifest" = "The build completed, but no runtime.json was produced at %@.";
 "error.regen_destination" = "The destination location is not available or the disk is disconnected.";
@@ -1499,7 +1413,6 @@
 "about.channel" = "Channel";
 "about.channel_dev" = "Development";
 "about.commit" = "Commit";
-"about.view_commit" = "View this commit on GitHub";
 "about.built" = "Built";
 "about.macos_minimum" = "Runs on";
 "about.macos_or_later" = "macOS %@ or later";

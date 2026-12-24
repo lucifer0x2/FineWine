@@ -29,7 +29,7 @@ and the licences of what it ships.
   - [Vulkan driver and Direct3D 12 backend](#vulkan-driver-and-direct3d-12-backend)
   - [OpenGL through Direct3D 9 (GLDirect)](#opengl-through-direct3d-9-gldirect)
   - [DualSense controllers](#dualsense-controllers)
-  - [Steam, Discord, logs and updates](#steam-discord-logs-and-updates)
+  - [Steam, Discord and logs](#steam-discord-and-logs)
 - [Build](#build)
 - [Technical architecture](#technical-architecture)
 - [Runtimes](#runtimes)
@@ -43,7 +43,7 @@ and the licences of what it ships.
 ### The window
 
 - **Menu bar item.** Lists every prefix and its programs (as a list or a grid); one click starts
-  a program. FineWine appears in the Dock while a manager, settings, update or tool window is
+  a program. FineWine appears in the Dock while a manager, settings or tool window is
   open. Closing the last window leaves FineWine running in the menu bar.
 - **Manager window.** The sidebar has **Home** at the top, then the prefixes, shown as a
   **List** or a **Grid**. Each prefix row shows its name, its number of programs and size, and
@@ -62,7 +62,7 @@ and the licences of what it ships.
   delete.
 - **Details** has the prefix's general information, **Storage** (a ring of its largest parts,
   every part with its size, and the largest files), what Windows reports, and its snapshots.
-- **Settings** is laid out like System Settings: General, Appearance, Wine Runtimes, Updates,
+- **Settings** is laid out like System Settings: General, Appearance, Wine Runtimes,
   Shader preparation, Drives and Snapshots, Steam, Discord and Support Wine.
 - **The Mac menu bar** has File, Edit, View and Prefix menus with the usual shortcuts (⌘N new
   prefix, ⌘O run installer, ⌘0 Home, ⌘1–⌘4 the sections, ⌘D duplicate), and the Window menu
@@ -74,14 +74,14 @@ See [57-main-window-redesign.md](../docs/project-information/57-main-window-rede
 
 - **Prefixes.** Create (with FineWine's defaults or from one of your profiles), rename, duplicate
   and delete. Each prefix is a separate Windows environment under
-  `~/Library/Application Support/FineWine/Prefixes`.
+  `~/Library/Application Support/FineWineLocal/Prefixes`.
 - **Programs.** Run an installer in a prefix; FineWine then lists the programs it installed by
   reading the shortcuts it left. Programs can also be added by hand, and each can have its own
   arguments, working folder and environment variables. A click on a program's icon plays it;
   its right-click menu has Edit, the shortcut app, Show Program in Finder, Diagnostics and Remove
   from FineWine.
-- **Shortcut apps.** "Make Shortcut App" writes `~/Applications/FineWine/<Program>.app` with the
-  program's own icon. The app contains no Wine code; it opens a `finewine://launch` link that
+- **Shortcut apps.** "Make Shortcut App" writes `~/Applications/FineWineLocal/<Program>.app` with the
+  program's own icon. The app contains no Wine code; it opens a `finewine-local://launch` link that
   FineWine handles.
 - **Importing a CrossOver bottle.** "Import CrossOver Bottle…" makes a prefix from a copy of a
   bottle (a clone on the same drive, so it takes no extra room). The bottle is only read. The
@@ -236,7 +236,7 @@ editor refuses them, and a launch leaves them out and says so in its log); the p
 variables can set the extra ones (`FINEWINE_DS_MOTOR_POWER`, `FINEWINE_DS_RUMBLE`, the haptics
 gains).
 
-### Steam, Discord, logs and updates
+### Steam, Discord and logs
 
 - **Steam.** "Install in Steam" (Settings > Steam) adds FineWine to the Mac Steam client's
   compatibility tools, beside NotProton's or Bridgeplay's, which are what switch that list on;
@@ -255,24 +255,18 @@ gains).
   settings and a summary of versions; with Debug logging on, the layer logs and macOS' GPU
   messages too. Your account name is taken out of paths; a game's own logs can still name a game
   account, so look through the file before posting it.
-- **Discord activity.** Off by default. With it on (Settings > Discord), the program you started
-  is your Discord activity while it runs, under FineWine's own Discord application, or one of
-  your own if you enter its Application ID. FineWine talks only to the Discord app on the Mac.
+- **Discord activity.** Optional. Supply your own application ID or enable catalog matching. Games without a match have no automatic presence.
 - **Shader preparation.** Off by default (Settings > Shader preparation). For games on
   KosmicKrisp: prepare shaders in the background while the Mac is plugged in and idle, and
   optionally share the shader lists with your other Macs through iCloud.
-- **Wine runtimes.** Settings > Wine Runtimes lists the installed runtimes and the FineWine
-  runtimes on the project's releases page, which can be downloaded and chosen for a prefix.
-- **Updates.** FineWine checks this repository's GitHub releases on the channel you choose
-  (Release, Beta or Nightly), downloads the new version, checks its checksum and signature, and
-  replaces itself.
+- **Wine runtimes.** Add a trusted local runtime in Settings > Wine Runtimes. This build has no remote update channel.
 
 ## Build
 
 > [!IMPORTANT]
 > Requirements: an Apple Silicon Mac, Xcode 26 or later (the macOS 26 SDK; the interface uses
-> Liquid Glass) and, for the runtime, [Homebrew](https://brew.sh). The build scripts install the
-> Homebrew tools they need.
+> Liquid Glass) and preinstalled tools matching the source lock. For Identity V use the
+> [dedicated build](../scripts/identityv/README.md).
 
 ### Everything, runtime included
 
@@ -301,7 +295,7 @@ and signs it ad hoc. Environment variables:
 | Variable | Meaning |
 |---|---|
 | `VERSION` | `CFBundleShortVersionString` (default `0.1.0`) |
-| `FINEWINE_CHANNEL` | The kind of build, for the update check: `release`, `beta` or `nightly` (default `dev`) |
+| `FINEWINE_CHANNEL` | The kind of build, shown in About, `release`, `beta` or `nightly` (default `dev`) |
 | `FINEWINE_COMMIT`, `FINEWINE_BUILD_DATE` | The commit and build time recorded in the app (default: this checkout's HEAD, now) |
 | `CODESIGN_ID` | Signing identity (default `-`, ad hoc) |
 | `ICON_VARIANT` | Which appearance of the icon to use (default `Dark`) |
@@ -342,8 +336,8 @@ runtime in [`build-finewine-full.yml`](../.github/workflows/build-finewine-full.
 
 | Path | What it holds |
 |---|---|
-| `Sources/FineWineCore` | Everything that isn't interface: prefixes, runtimes, the user's profiles, game fixes, registry files, launch plans, shortcut apps, icon extraction, bottle import, updates. Unit-tested. |
-| `Sources/FineWine` | The SwiftUI app: menu bar panel, manager window, settings, update window, the Mac menu bar. |
+| `Sources/FineWineCore` | Everything that isn't interface: prefixes, runtimes, the user's profiles, game fixes, registry files, launch plans, shortcut apps, icon extraction, bottle import. Unit-tested. |
+| `Sources/FineWine` | The SwiftUI app: menu bar panel, manager window, settings, the Mac menu bar. |
 | `Tests/FineWineCoreTests` | Unit tests for the core library. |
 | `Resources/FW_Icon` | The app icon: the Icon Composer document and its PNG exports. |
 | `Resources/MenuBarIcon.svg` | The menu bar icon, drawn as a template image. |
@@ -420,10 +414,10 @@ swapped into a runtime per game.
 
 A runtime is a Wine build plus a `runtime.json` that says what the build is and how to start it.
 The one inside the app is listed first as "Built in"; others are added in Settings > Wine
-Runtimes (Add Runtime…, or a download from the releases page):
+Runtimes (Add Runtime…):
 
 - A folder with a `runtime.json` beside `bin/` and `lib/` is copied into
-  `~/Library/Application Support/FineWine/Runtimes`.
+  `~/Library/Application Support/FineWineLocal/Runtimes`.
 - A folder holding only a `runtime.json` whose `root` names a Wine build elsewhere describes
   that build where it is.
 - A plain Wine folder with no description is used where it is, with no FineWine features.
@@ -458,7 +452,7 @@ Windows 11 reporting build 26100 (24H2), with DXMT and the hypervisor flag hidde
   and, if the name is taken, a number after it. A profile carries every setting, the prefix's
   environment variables and DLL overrides included, so check those before sharing.
 
-Profiles are stored one JSON file each in `~/Library/Application Support/FineWine/Profiles`
+Profiles are stored one JSON file each in `~/Library/Application Support/FineWineLocal/Profiles`
 (files from older versions still load; their game-specific fields are ignored). A `.finewine`
 file is the same profile wrapped with a marker and a format version:
 

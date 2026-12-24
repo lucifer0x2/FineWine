@@ -86,7 +86,6 @@ struct SpotlightPanel: View {
     let close: () -> Void
     let newPrefix: () -> Void
     let importBottle: () -> Void
-    let openSettings: () -> Void
     @State private var query = ""
     @State private var chosenPrefixID: UUID?
     @State private var hovered: String?
@@ -317,8 +316,6 @@ struct SpotlightPanel: View {
                 },
             ]),
             ItemGroup(id: "runtimes", title: l10n.tr("settings.runtimes_card"), items: [
-                Item(id: "download-runtime", title: l10n.tr("shell.add_runtime_download"), symbol: "arrow.down.circle.dotted",
-                     action: openSettings),
                 Item(id: "runtime-folder", title: l10n.tr("main.add_runtime_btn"), symbol: "folder.badge.plus") {
                     if let folder = Panels.chooseFolder(message: l10n.tr("dialog.choose_runtime_folder")) { model.addRuntime(from: folder) }
                 },

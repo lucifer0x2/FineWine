@@ -1,0 +1,47 @@
+From: FineWine
+Subject: [PATCH] server: The queue for new processes does not fill up.
+
+A new process sends the server two Mach messages, one after the other, and all
+processes send to the same port. The server reads that port only when a process
+asks for its two ports, which it does after both messages are away. The queue of
+the port took 5 messages, the default of macOS. When five processes had sent
+their first message and none its second, all of them waited for room in the
+queue, none could ask, and the server never read it. From then on no program of
+the prefix could start any more, and the starting ones never went on.
+
+It takes many programs that start at once on a busy Mac: start-together.c hung
+in 4 of 92 runs under load, each time with 5 messages in the queue and the
+server idle, and in 0 of 92 with this patch. With a pause of 20 ms between the
+two messages (test build of ntdll.so) it hung in 6 of 6 runs, with this patch in
+none.
+
+Let the queue take 1024 messages, the most that an ordinary user may set. That
+is enough for 512 processes that start at the same moment.
+
+Test: tests/runtime/start-together.c.
+
+Generated-by: LLM
+---
+diff --git a/server/mach.c b/server/mach.c
+--- a/server/mach.c
++++ b/server/mach.c
+@@ -92,6 +92,7 @@
+ /* initialize the process control mechanism */
+ void init_tracing_mechanism(void)
+ {
++    mach_port_limits_t limits = { .mpl_qlimit = MACH_PORT_QLIMIT_LARGE };
+     mach_port_t bp;
+ 
+     if (task_get_bootstrap_port( mach_task_self(), &bp ) != KERN_SUCCESS)
+@@ -103,6 +104,11 @@
+                                  server_mach_port,
+                                  MACH_MSG_TYPE_MAKE_SEND ) != KERN_SUCCESS)
+             fatal_error( "Error inserting rights\n" );
++    /* Every new process sends two messages here, and none is read before a process has sent both and asks for
++     * them. The default queue takes 5: five processes between their two messages would wait for good. */
++    if (mach_port_set_attributes( mach_task_self(), server_mach_port, MACH_PORT_LIMITS_INFO,
++                                  (mach_port_info_t)&limits, MACH_PORT_LIMITS_INFO_COUNT ) != KERN_SUCCESS)
++        fatal_error( "Can't set the queue limit of server_mach_port\n" );
+     if (bootstrap_register2( bp, server_dir, server_mach_port, 0 ) != KERN_SUCCESS)
+         fatal_error( "Can't check in server_mach_port\n" );
+     mach_port_deallocate( mach_task_self(), bp );

@@ -7,7 +7,7 @@
 # What it runs:
 #   1. the FineWineCore unit tests (`swift test`)
 #   2. finewine-app/scripts/build-app.sh — release build, bundle assembly, icon, ad-hoc signing
-#   3. checks on the finished bundle (menu bar agent, finewine:// scheme, file types, icon)
+#   3. checks on the finished bundle (menu bar agent, finewine-local:// scheme, file types, icon)
 # and uploads FineWine.app, zipped, as the `finewine-app` artifact.
 
 name: build-finewine
@@ -97,8 +97,8 @@ jobs:
           lipo -archs "$APP/Contents/MacOS/FineWine" | grep -qw arm64 || fail "the executable is not arm64"
           [ "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$PLIST")" = "true" ] \
             || fail "LSUIElement is not set: the app would not be a menu bar app"
-          [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$PLIST")" = "finewine" ] \
-            || fail "the finewine:// scheme is not registered: shortcut apps would do nothing"
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$PLIST")" = "finewine-local" ] \
+            || fail "the finewine-local:// scheme is not registered: shortcut apps would do nothing"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes:0:LSItemContentTypes' "$PLIST" \
             | grep -q 'com.microsoft.windows-executable' || fail ".exe is not a declared document type"
           [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDocumentTypes:0:LSHandlerRank' "$PLIST")" = "Alternate" ] \

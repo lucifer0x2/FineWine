@@ -16,7 +16,7 @@ public struct FineWinePaths: Equatable, Sendable {
     /// and testing without touching the real prefixes.
     public static let homeOverrideVariable = "FINEWINE_HOME"
 
-    /// `~/Library/Application Support/FineWine` and `~/Applications/FineWine`, unless
+    /// `~/Library/Application Support/FineWineLocal` and `~/Applications/FineWineLocal`, unless
     /// `FINEWINE_HOME` names another place.
     public static func standard(environment: [String: String] = ProcessInfo.processInfo.environment,
                                 home: URL = FileManager.default.homeDirectoryForCurrentUser) -> FineWinePaths {
@@ -26,8 +26,8 @@ public struct FineWinePaths: Equatable, Sendable {
                                  shortcuts: base.appendingPathComponent("Shortcuts", isDirectory: true))
         }
         return FineWinePaths(
-            root: home.appendingPathComponent("Library/Application Support/FineWine", isDirectory: true),
-            shortcuts: home.appendingPathComponent("Applications/FineWine", isDirectory: true))
+            root: home.appendingPathComponent("Library/Application Support/FineWineLocal", isDirectory: true),
+            shortcuts: home.appendingPathComponent("Applications/FineWineLocal", isDirectory: true))
     }
 
     public var prefixes: URL { root.appendingPathComponent("Prefixes", isDirectory: true) }

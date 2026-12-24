@@ -27,7 +27,7 @@ time, so at patch time the app only uses `codesign`, `ditto` and `xattr`, which 
   - [Mod Framework (EFMI)](#mod-framework-efmi)
   - [Steam / NotProton](#steam--notproton)
   - [Sikarugir Engine](#sikarugir-engine)
-- [Per-run anonymous usage statistics](#per-run-anonymous-usage-statistics)
+- [Local reports](#local-reports)
 - [CrossOver variants: x64 and ARM (experimental)](#crossover-variants-x64-and-arm-experimental)
 - [Building the app](#building-the-app)
 - [Technical architecture](#technical-architecture)
@@ -93,8 +93,7 @@ page and:
 1. **Creates the patched copy** — `/Applications/CrossOver_Endfield_Patch.app` (falling back to
    `~/Applications` if `/Applications` isn't writable) with the same module swap, re-seal and
    verification as "Create Patched Copy…". An existing patched copy is reused; a *Re-create* toggle
-   rebuilds it. The embedded patch is covered by the setup's single statistics question at the end,
-   not a separate one.
+   rebuilds it.
 2. **Graphics (optional)** — keep CrossOver's bundled D3DMetal or install **Apple's GPTK4 /
    D3DMetal 4**. The wizard links to Apple's GPTK page (you download it yourself — it is never
    bundled), detects a mounted *“Evaluation environment for Windows games …”* DMG, and lets you
@@ -260,79 +259,10 @@ it: `scripts/build-wine.sh` builds only the modules swapped into CrossOver, not 
 its own. The tarball must hold a complete Wine build as one top-level folder with `bin/wine` inside
 it.
 
-## Per-run anonymous usage statistics
+## Local reports
 
-There is no telemetry checkbox and no persistent reporting setting. When a **patch run** or an
-**Automated Setup run** finishes — whether it succeeded or failed — the patcher shows a dialog
-asking whether you want to send an anonymous report for **that run only**. The dialog includes the
-exact JSON payload, an explanation of why it helps, and a list of what is never collected. Nothing
-is sent automatically; the report is posted only if you choose **Send Statistics**. Choosing
-**Don't Send** closes the dialog without contacting the statistics endpoint.
+The patcher keeps diagnostic logs on this Mac. There is no statistics submission.
 
-**Why this helps.** Release download counts cannot tell us whether the patch worked, which macOS
-or CrossOver version failed, or which step breaks most often. These per-run reports let us see
-failure rates and timings across real machines, so we can prioritise the compatibility and
-performance fixes that actually affect players.
-
-**What is collected.** Each report contains only:
-
-| Field | Example | Purpose |
-|---|---|---|
-| `app` | `endfield-finewine-patcher` | Identifies the client |
-| `event` | `patch_succeeded`, `patch_failed` | Whether the run completed |
-| `appVersion` | `1.2.4` | Correlate problems with a release |
-| `osMajor` | `26` | Find macOS-version-specific breakage |
-| `metadata` | `gptk=true`, `duration_seconds=42`, `failed_step=3`, `cross_over_build=39832` | Diagnose the path, failing step and the exact CrossOver build |
-| `logs` | *(Automated Setup only)* redacted excerpts | Show what actually failed during bottle creation / the installer |
-
-`cross_over_build` is the source CrossOver's `CFBundleVersion` (for example `39832`). CrossOver
-point builds that all report `26.3` can ship different Wine modules — the reason the patcher has to
-swap `wineserver` as well — so the build number is the field that tells two reports apart. It is a
-software version, not a machine or user identifier.
-
-Automated Setup reports additionally carry `setup_backend`, `setup_msync`, `setup_upscaling` and
-`installer_status` (`started` / `exited:<code>`), plus **redacted excerpts of that run's logs**
-(`~/Library/Logs/FineWinePatcher/bottle-…`, `installer-…`, `cxmenu-…`). Each excerpt is capped
-(4 000 characters per log, 12 000 in total, newest lines kept), and every line passes through a
-redactor *before* the preview is built:
-
-| Redacted | Becomes |
-|---|---|
-| Your home folder, macOS and Windows user names, other users' profiles | `~`, `<user>` |
-| The bottle name (and the bottle path) | `<bottle>` |
-| Host name (including `host.local`) | `<host>` |
-| E-mail addresses | `<email>` |
-| IP and MAC addresses | `<ip>`, `<mac>` |
-| UUIDs, JWTs, `Bearer …` tokens, `token=…`/`password=…` values, long hex blobs | `<uuid>`, `<token>`, `<hash>`, `<redacted>` |
-| Temporary folders, volume names, CrossOver's `Registered to:` line | `<tmp>`, `<volume>`, `<redacted>` |
-
-Redaction is best-effort — automatic filtering cannot catch everything, so the dialog shows the
-**exact** redacted payload and asks you to review it before sending. A patch report never includes
-logs.
-
-The collector is `https://endfield-fine-wine.lovable.app/api/statistics`. The request is a
-best-effort HTTPS POST; there is no retry or offline queue.
-
-**Preview — exactly what would be sent.** The confirmation dialog displays the pretty-printed
-JSON built from the same encoder used by the send action, so the preview cannot drift from the
-actual payload. It is shown before the Send Statistics button can be used.
-
-After you choose **Send Statistics**, the app shows a thank-you dialog with a short confetti
-celebration to acknowledge your contribution to the project.
-
-Every patcher build runs `scripts/check-telemetry-privacy.py` plus the telemetry unit tests. The
-build fails if anything can be sent automatically, if a send action appears outside the
-user-confirmed dialog, if the event or metadata allowlist grows, or if the preview/disclosure
-disappears.
-
-**What is never sent.** Your home folder or user names, the bottle name, the host name, e-mail
-addresses, IP/MAC addresses, UUIDs, tokens and similar identifiers (all replaced with placeholders
-before the preview is built), game or account data, or a persistent identifier. The statistics
-server can still observe ordinary network metadata such as the source IP address, as with any
-HTTPS request.
-
-Download totals remain release-host metrics; actual patch usage is measured only from reports the
-user explicitly chooses to send.
 
 ## CrossOver variants: x64 and ARM (experimental)
 
@@ -481,7 +411,7 @@ MVK_ARCH=aarch64 ./scripts/build-moltenvk.sh all
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PAYLOAD_DIR` | `build/wine-build64` | where the Wine modules come from: the `build-wine.sh` output tree or a flat directory with the modules. If it is missing, `dist/endfield-wine-modules` or the modules archive of a GitHub release is used |
+| `PAYLOAD_DIR` | `build/wine-build64` | where the Wine modules come from: the `build-wine.sh` output tree or a flat directory with the modules. If it is missing, the only fallback is the local `dist/endfield-wine-modules` directory |
 | `MOLTENVK_DIR` | `build/moltenvk-out` | where `libMoltenVK.dylib` comes from (a copy inside `PAYLOAD_DIR` also works) |
 | `ARM_PAYLOAD_DIR` | `build/wine-arm-payload` | the ARM payload; absent means an x64-only build |
 | `VERSION` | `1.1.0` | `CFBundleShortVersionString` (the release workflow sets it) |
@@ -551,23 +481,19 @@ Sources/FineWinePatcher/
   ModChainView.swift              Tools → Mod Framework (EFMI)
   NotProton.swift, NotProtonView.swift    Tools → Steam / NotProton
   Sikarugir.swift, SikarugirView.swift    Tools → Sikarugir Engine
-  UsageTelemetry.swift            per-run report schema, allowlists, and the one send action
-  PatchTelemetryPromptView.swift  the post-run send/skip dialog with the exact payload preview
-  TelemetryThankYouView.swift     the post-send thank-you dialog with confetti
   LanguageManager.swift           in-app language switching
   LicensesView.swift              the Licenses window + component metadata
   GlassStyle.swift                the shared look (Liquid Glass on macOS 26+)
   Resources/                      Localizable.strings (en, zh-Hans, zh-Hant, ja, ko, ar) and shortcut icons
 Tests/FineWinePatcherTests/       swift test: variants and module lists, ARM byte fixes, mod chain,
                                   bottle settings, Metal HUD, D3DMetal repair, GPTK sources,
-                                  Automated Setup, log redaction, telemetry, NotProton, Sikarugir,
+                                  Automated Setup, log redaction, NotProton, Sikarugir,
                                   languages
 Resources/licenses/               license texts bundled into the app
 Resources/AppIcon.icns            the app icon (committed; regenerate with make-appicon.sh)
 Resources/appicon/                the icon source art
 scripts/build-app.sh              compile + assemble + payload staging (Wine + MoltenVK) + signing
 scripts/verify-app-payload.py     fails the build if the app's module payload is incomplete or wrong
-scripts/check-telemetry-privacy.py  build-time privacy gate for user-confirmed telemetry
 scripts/make-appicon.sh           regenerate AppIcon.icns from the source art
 scripts/make-appicon.swift        the icon renderer (ImageIO/Core Graphics)
 build/                            (gitignored) the assembled .app

@@ -55,10 +55,10 @@ final class SteamToolChoiceTests: XCTestCase {
     func testChangesOnlyTheGamesEntry() throws {
         // (tool, game, lines removed, lines added)
         let cases: [(String?, String, [String], [String])] = [
-            ("finewine-proton", "1971650",
-             ["\t\t\t\t\t\t\"name\"\t\t\"mullionab-26.3\""], ["\t\t\t\t\t\t\"name\"\t\t\"finewine-proton\""]),
-            ("finewine-proton", "553850", [],
-             ["\t\t\t\t\t\"553850\"", "\t\t\t\t\t{", "\t\t\t\t\t\t\"name\"\t\t\"finewine-proton\"",
+            ("finewine-local-proton", "1971650",
+             ["\t\t\t\t\t\t\"name\"\t\t\"mullionab-26.3\""], ["\t\t\t\t\t\t\"name\"\t\t\"finewine-local-proton\""]),
+            ("finewine-local-proton", "553850", [],
+             ["\t\t\t\t\t\"553850\"", "\t\t\t\t\t{", "\t\t\t\t\t\t\"name\"\t\t\"finewine-local-proton\"",
               "\t\t\t\t\t\t\"config\"\t\t\"\"", "\t\t\t\t\t\t\"priority\"\t\t\"250\"", "\t\t\t\t\t}"]),
             (nil, "1971650",
              ["\t\t\t\t\t\"1971650\"", "\t\t\t\t\t{", "\t\t\t\t\t\t\"name\"\t\t\"mullionab-26.3\"",
@@ -82,11 +82,11 @@ final class SteamToolChoiceTests: XCTestCase {
     func testRefusesWhatItDoesNotRecognise() {
         let mapping = "\t\t\t\t\"CompatToolMapping\"\n"
         let cases: [(String, String?, String, SteamToolChoice.Failure)] = [
-            ("no tool list", "finewine-proton", "\"InstallConfigStore\"\n{\n}\n", .noToolList),
-            ("two tool lists", "finewine-proton", config.replacingOccurrences(of: "\"cip\"", with: "\"CompatToolMapping\"\n\t\t\t\t{\n\t\t\t\t}\n\t\t\t\t\"cip\""), .unreadable),
-            ("list never closed", "finewine-proton", "\"Steam\"\n{\n" + mapping + "\t\t\t\t{\n\t\t\t\t\t\"1\"\n", .unreadable),
-            ("entry without a name", "finewine-proton", config.replacingOccurrences(of: "\"name\"\t\t\"mullionab-26.3\"", with: "\"other\"\t\t\"x\""), .unreadable),
-            ("game id not digits", "finewine-proton", config, .badName),
+            ("no tool list", "finewine-local-proton", "\"InstallConfigStore\"\n{\n}\n", .noToolList),
+            ("two tool lists", "finewine-local-proton", config.replacingOccurrences(of: "\"cip\"", with: "\"CompatToolMapping\"\n\t\t\t\t{\n\t\t\t\t}\n\t\t\t\t\"cip\""), .unreadable),
+            ("list never closed", "finewine-local-proton", "\"Steam\"\n{\n" + mapping + "\t\t\t\t{\n\t\t\t\t\t\"1\"\n", .unreadable),
+            ("entry without a name", "finewine-local-proton", config.replacingOccurrences(of: "\"name\"\t\t\"mullionab-26.3\"", with: "\"other\"\t\t\"x\""), .unreadable),
+            ("game id not digits", "finewine-local-proton", config, .badName),
             ("tool with a quote", "fine\"wine", config, .badName),
             ("empty tool", "", config, .badName),
         ]
@@ -106,19 +106,19 @@ final class SteamToolChoiceTests: XCTestCase {
         sandbox.write(config, to: file)
 
         let open = SteamToolChoice(client: client, isSteamRunning: { true })
-        XCTAssertThrowsError(try open.set("finewine-proton", for: "1971650")) {
+        XCTAssertThrowsError(try open.set("finewine-local-proton", for: "1971650")) {
             XCTAssertEqual($0 as? SteamToolChoice.Failure, .steamRunning)
         }
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), config)
 
         let closed = SteamToolChoice(client: client, isSteamRunning: { false })
-        try closed.set("finewine-proton", for: "1971650")
-        XCTAssertEqual(closed.tool(for: "1971650"), "finewine-proton")
+        try closed.set("finewine-local-proton", for: "1971650")
+        XCTAssertEqual(closed.tool(for: "1971650"), "finewine-local-proton")
         XCTAssertEqual(try String(contentsOf: closed.backupFile, encoding: .utf8), config)
 
         // Choosing what the game already has leaves the file (and the backup) alone.
         let before = try Data(contentsOf: file)
-        try closed.set("finewine-proton", for: "1971650")
+        try closed.set("finewine-local-proton", for: "1971650")
         XCTAssertEqual(try Data(contentsOf: file), before)
         XCTAssertEqual(try String(contentsOf: closed.backupFile, encoding: .utf8), config)
     }
@@ -137,7 +137,7 @@ final class SteamToolChoiceTests: XCTestCase {
         sandbox.write("not a manifest", to: apps.appendingPathComponent("appmanifest_12.acf"))
         XCTAssertEqual(client.installedGames().map(\.appID), ["4732690", "1971650"])
 
-        sandbox.write(SteamTool.declaration, to: client.toolsDirectory.appendingPathComponent("finewine-proton/compatibilitytool.vdf"))
+        sandbox.write(SteamTool.declaration, to: client.toolsDirectory.appendingPathComponent("finewine-local-proton/compatibilitytool.vdf"))
         sandbox.write("""
         "compatibilitytools"
         {
@@ -152,7 +152,7 @@ final class SteamToolChoiceTests: XCTestCase {
         }
         """, to: client.toolsDirectory.appendingPathComponent("notproton-finewine-rosetta/compatibilitytool.vdf"))
         sandbox.write("garbage", to: client.toolsDirectory.appendingPathComponent("broken/compatibilitytool.vdf"))
-        XCTAssertEqual(client.compatibilityTools.map(\.name), ["notproton-finewine-rosetta", "finewine-proton"])
+        XCTAssertEqual(client.compatibilityTools.map(\.name), ["notproton-finewine-rosetta", "finewine-local-proton"])
         XCTAssertEqual(client.compatibilityTools.map(\.displayName), ["CrossOver 26.3 - Endfield FineWine - Rosetta", "FineWine"])
     }
 

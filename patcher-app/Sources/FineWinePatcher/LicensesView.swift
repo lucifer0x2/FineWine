@@ -24,7 +24,7 @@ struct LicenseComponent: Identifiable, Hashable {
             notice: "Copyright © 2026 Endfield_FineWine contributors.",
             textFile: "gpl-3.0.txt",
             links: [
-                LicenseLink(label: "Project repository", url: "https://github.com/stoicswe/Endfield_FineWine"),
+                LicenseLink(label: "Project repository", url: "https://github.com/lucifer0x2/FineWine"),
             ]
         ),
         LicenseComponent(
@@ -35,7 +35,7 @@ struct LicenseComponent: Identifiable, Hashable {
             notice: "Wine — Copyright © the Wine project authors. CrossOver Wine modifications — Copyright © CodeWeavers, Inc. Endfield patches — Copyright © Endfield_FineWine contributors and the dw-proton authors. The complete corresponding source is available at the links below.",
             textFile: "lgpl-2.1.txt",
             links: [
-                LicenseLink(label: "Complete corresponding source (patches + build scripts)", url: "https://github.com/stoicswe/Endfield_FineWine"),
+                LicenseLink(label: "Complete corresponding source (patches + build scripts)", url: "https://github.com/lucifer0x2/FineWine"),
                 LicenseLink(label: "CodeWeavers FOSS source for CrossOver", url: "https://www.codeweavers.com/crossover/source"),
                 LicenseLink(label: "CrossOver source archive", url: "https://media.codeweavers.com/pub/crossover/source/"),
                 LicenseLink(label: "Wine project", url: "https://www.winehq.org/"),
@@ -50,7 +50,7 @@ struct LicenseComponent: Identifiable, Hashable {
             textFile: "apache-2.0.txt",
             links: [
                 LicenseLink(label: "MoltenVK project", url: "https://github.com/KhronosGroup/MoltenVK"),
-                LicenseLink(label: "MoltenVK source (patched by this project)", url: "https://github.com/stoicswe/Endfield_FineWine"),
+                LicenseLink(label: "MoltenVK source (patched by this project)", url: "https://github.com/lucifer0x2/FineWine"),
             ]
         ),
         LicenseComponent(

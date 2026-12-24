@@ -1,0 +1,49 @@
+dxmt: the pipeline workers grow with the queue (FineWine)
+
+The pool started with two threads and got another one only if all were busy at
+the moment of a submit. A draw submits two shaders and a pipeline before the
+first thread has woken up, so ten new pipelines at once began on two threads.
+Add a thread when more tasks are there than threads. Count a task as running
+while the queue is still locked, or a thread that has just taken one looks free.
+
+At most one thread per core instead of two: 48 new pipelines took 149 ms on 11
+threads and 146 ms on 22, but each one 32 and 58 ms (M3 Pro).
+
+Tests: tests/runtime/d3d11-pipelines.c with step=10 every=30.
+
+diff --git a/src/dxmt/dxmt_tasks.hpp b/src/dxmt/dxmt_tasks.hpp
+index 8c67489..e284d02 100644
+--- a/src/dxmt/dxmt_tasks.hpp
++++ b/src/dxmt/dxmt_tasks.hpp
+@@ -4,4 +4,5 @@
+ #include "util_win32_compat.h"
+ #include "winemetal.h"
++#include <algorithm>
+ #include <atomic>
+ #include <queue>
+@@ -50,5 +51,6 @@ private:
+ 
+ template <typename Task> task_scheduler<Task>::task_scheduler() {
+-  max_threads = dxmt::thread::hardware_concurrency() * 2;
++  // FineWine: Metal builds no more at once than there are cores. More threads only make each pipeline take longer.
++  max_threads = std::max(2u, dxmt::thread::hardware_concurrency());
+   workers_.reserve(max_threads);
+   threads = 2;
+@@ -100,7 +102,7 @@ task_scheduler<Task>::worker_func() {
+         break;
+       }
++      running.fetch_add(1, std::memory_order_relaxed);
+     }
+     task_trait.started(task);
+-    running.fetch_add(1, std::memory_order_relaxed);
+     while (true) {
+       Task continuation = task_trait.run_task(task);
+@@ -146,5 +148,7 @@ task_scheduler<Task>::submit(Task task) {
+   task_queue_.push(task);
+ 
+-  if (running.load(std::memory_order_relaxed) == threads && threads < max_threads) {
++  // FineWine: one more when more tasks wait than threads are free. A draw submits several before the first thread wakes up.
++  if (task_queue_.size() + task_continuation_queue_.size() + running.load(std::memory_order_relaxed) > threads &&
++      threads < max_threads) {
+     workers_.emplace_back([this]() { worker_func(); });
+     threads++;

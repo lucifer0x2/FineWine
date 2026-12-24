@@ -6,7 +6,6 @@
 "app.title" = "FineWine Patcher";
 "app.subtitle" = "ينشئ نسخة معدلة من CrossOver %1$@ حتى تعمل لعبة Arknights: Endfield على Apple Silicon.";
 "app.unofficial_disclaimer" = "برنامج غير رسمي — غير تابع لـ CodeWeavers أو Gryphline/Hypergryph أو Tencent أو Apple. يتطلب نسختك المرخصة من CrossOver %1$@ ونسختك من اللعبة.";
-"app.telemetry_notice" = "لا يتم إرسال إحصاءات الاستخدام تلقائياً أبداً. بعد كل عملية ترقيع أو إعداد تلقائي، يُعرض مربع حوار يوضح التقرير المجهول ويسألك عما إذا كنت تريد إرساله.";
 "app.licenses" = "التراخيص…";
 "app.buy_crossover" = "شراء CrossOver…";
 "app.language" = "اللغة";

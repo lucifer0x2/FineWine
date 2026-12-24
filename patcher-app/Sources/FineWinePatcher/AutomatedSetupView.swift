@@ -43,18 +43,7 @@ struct AutomatedSetupView: View {
     private let gptkPage = URL(string: "https://developer.apple.com/games/game-porting-toolkit/")!
 
     var body: some View {
-        // The statistics question is the wizard's final screen: it appears when the setup run
-        // finishes (successful or failed) and its own buttons close the wizard. Nothing is ever
-        // sent automatically.
-        if let prompt = setup.telemetryPrompt {
-            PatchTelemetryPromptView(
-                prompt: prompt,
-                onSend: { UsageTelemetry.send(prompt) },
-                onFinished: { setup.telemetryPrompt = nil }
-            )
-        } else {
-            wizard
-        }
+        wizard
     }
 
     private var wizard: some View {
@@ -564,7 +553,7 @@ struct AutomatedSetupView: View {
             isPatching = true
             // The Automated Setup report at the end covers this run; a separate patch report
             // inside the wizard would duplicate it.
-            engine.patch(source: source.url, variant: variant, destination: destination, gptk: selectedGPTK, reportTelemetry: false)
+            engine.patch(source: source.url, variant: variant, destination: destination, gptk: selectedGPTK)
         } else {
             page = .installer
         }

@@ -30,7 +30,7 @@ if [ "$mvk_ours" = 0 ] && [ -f "${BUILD_DIR:-$REPO/build}/moltenvk-out-finewine/
   [ -n "$a" ] && [ "$a" = "$b" ] && mvk_ours=1
 fi
 
-MVK_OURS="$mvk_ours" python3 -I - "$RT" <<'PY'
+MVK_OURS="$mvk_ours" python3 -I - "$RT" "$LOCK_SHA256" <<'PY'
 import glob, json, os, sys
 
 rt = sys.argv[1]
@@ -69,14 +69,23 @@ add("ffmpeg", "FFmpeg", has("lib/libavcodec.*.dylib"), env.get("FFMPEG_VERSION")
 add("gstreamer", "GStreamer", has("lib/libgstreamer-1.0.*.dylib"),
     "CrossOver " + env.get("CROSSOVER_SOURCES_VERSION", "?") + " sources")
 add("sdl2", "SDL2", has("lib/libSDL2-2.0.*.dylib"), env.get("SDL2_VERSION"))
-add("gnutls", "GnuTLS, FreeType, GLib", has("lib/libgnutls.*.dylib"),
-    "CrossOver " + env.get("CROSSOVER_SOURCES_VERSION", "?") + " sources")
+if env.get("IDV_PROFILE") == "minimal":
+    for key in ("gnutls", "freetype", "gmp", "nettle", "tasn1"):
+        add(key, key, has("lib/lib" + key + ".*.dylib"), env["IDV_" + key.upper() + "_VERSION"])
+else:
+    add("gnutls", "GnuTLS, FreeType, GLib", has("lib/libgnutls.*.dylib"),
+        "CrossOver " + env.get("CROSSOVER_SOURCES_VERSION", "?") + " sources")
 add("llvm-mingw", "llvm-mingw (Windows compiler)", True, env.get("MINGW_VERSION"))
 
 path = os.path.join(rt, "runtime.json")
 with open(path) as handle:
     manifest = json.load(handle)
 manifest["components"] = components
+if env.get("IDV_PROFILE") == "minimal":
+    manifest["sourceLockSHA256"] = sys.argv[2]
+    if manifest.get("source", "").startswith("FineWine unknown,"):
+        manifest["source"] = manifest["source"].replace(
+            "FineWine unknown,", f"Local FineWine (source lock {sys.argv[2][:12]}),", 1)
 with open(path, "w") as handle:
     json.dump(manifest, handle, indent=2)
     handle.write("\n")

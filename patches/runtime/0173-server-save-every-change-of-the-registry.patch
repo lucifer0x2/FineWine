@@ -1,0 +1,93 @@
+From: FineWine
+Subject: [PATCH] server: Save every change of the registry, however the key was made.
+
+A branch is saved if its root is marked as modified. A change marks the key and
+its parents, up to the first one that is marked already. But a new key is
+marked from the start, and not every way to make one marked its parents:
+
+- a key created by its full path without a root handle, as by NtCreateKey with
+  a path from \Registry,
+- keys loaded from a file while programs run (NtLoadKey).
+
+Later changes below such a key stopped there as well. If nothing else in the
+branch changed, the key and its values were lost, also after a normal exit.
+Mark the parents in both cases, and always up to the root.
+
+Also save a key without values of which all subkeys are volatile. It was left
+out, because a key with subkeys is saved together with them, but volatile ones
+are not saved.
+
+NtLoadKey of a file that is no registry file left an empty key behind, and that
+was saved with the next change of the branch. A load that fails now marks
+nothing, and takes the key away again if it has made it. The error stays. One
+that was there before stays too.
+
+Test: tests/runtime/registry-paths.c. Without the last part the load of a text
+file fails with ERROR_NOT_REGISTRY_FILE, but its key exists, also in system.reg
+after a normal end of the server.
+
+Generated-by: LLM
+---
+diff --git a/server/registry.c b/server/registry.c
+--- a/server/registry.c
++++ b/server/registry.c
+@@ -386,15 +386,24 @@
+     return 1;
+ }
+ 
++/* check for subkeys that are saved */
++static int has_saved_subkeys( const struct key *key )
++{
++    int i;
++
++    for (i = 0; i <= key->last_subkey; i++) if (!(key->subkeys[i]->flags & KEY_VOLATILE)) return 1;
++    return 0;
++}
++
+ /* save a registry and all its subkeys to a text file */
+ static void save_subkeys( const struct key *key, const struct key *base, FILE *f )
+ {
+     int i;
+ 
+     if (key->flags & KEY_VOLATILE) return;
+-    /* save key if it has either some values or no subkeys, or needs special options */
+-    /* keys with no values but subkeys are saved implicitly by saving the subkeys */
+-    if ((key->last_value >= 0) || (key->last_subkey == -1) || key->class || (key->flags & KEY_SYMLINK))
++    /* save key if it has either some values or no saved subkeys, or needs special options */
++    /* keys with no values but saved subkeys are saved implicitly by saving the subkeys */
++    if ((key->last_value >= 0) || !has_saved_subkeys( key ) || key->class || (key->flags & KEY_SYMLINK))
+     {
+         fprintf( f, "\n[" );
+         if (key != base) dump_path( key, base, f );
+@@ -774,7 +783,8 @@
+     key_changes++;
+     while (key)
+     {
+-        if (key->flags & (KEY_DIRTY|KEY_VOLATILE)) return;  /* nothing to do */
++        /* a dirty key can have a clean parent: new keys are dirty from the start */
++        if (key->flags & KEY_VOLATILE) return;  /* nothing to do */
+         key->flags |= KEY_DIRTY;
+         key = get_parent( key );
+     }
+@@ -2402,7 +2412,8 @@
+         {
+             reply->hkey = alloc_handle_no_access_check( current->process, key,
+                                                         access, params.attr );
+-            if (parent) touch_key( get_parent( key ), REG_NOTIFY_CHANGE_NAME );
++            /* also without a root handle */
++            if (get_parent( key )) touch_key( get_parent( key ), REG_NOTIFY_CHANGE_NAME );
+             if (debug_level > 1) dump_operation( key, NULL, "Create" );
+         }
+         release_object( key );
+@@ -2560,7 +2571,11 @@
+ 
+     if ((key = create_named_object( &params )))
+     {
++        int created = get_error() != STATUS_OBJECT_NAME_EXISTS;
++
+         load_registry( key, req->file );
++        if (!get_error() || get_error() == STATUS_OBJECT_NAME_EXISTS) make_dirty( key );
++        else if (created) unlink_named_object( &key->obj );  /* leave no trace of a file that can't be loaded */
+         release_object( key );
+     }
+     if (parent) release_object( parent );

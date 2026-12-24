@@ -144,14 +144,6 @@ enum AppAlias {
             }
         }
 
-        // 2. Project source resources (development fallback)
-        let base = "/Users/RyanAngelina/Documents/Developer/Endfield_FineWine/patcher-app/Sources/FineWinePatcher/Resources"
-        let candidatePaths = names.map { "\(base)/\($0).icns" } + [
-            "/Users/RyanAngelina/.gemini/antigravity/brain/0729d02c-b211-4f27-8612-f142ed6b6915/.user_uploaded/media_1793355124173_95fc30ac.icns",
-        ]
-        for path in candidatePaths where fm.fileExists(atPath: path) {
-            return URL(fileURLWithPath: path)
-        }
         return nil
     }
 

@@ -1,0 +1,45 @@
+--- a/src/dxmt/dxmt_presenter.hpp
++++ b/src/dxmt/dxmt_presenter.hpp
+@@ -7,1 +7,2 @@
++#include "Native.hpp"
+ #include <atomic>
+@@ -14,2 +15,3 @@
+   float max_display_luminance;
++  uint32_t native_level;
+ };
+@@ -77,2 +79,3 @@
+   WMT::Device device_;
++  NativeControl native_;
+   WMT::MetalLayer layer_;
+--- a/src/dxmt/dxmt_presenter.cpp
++++ b/src/dxmt/dxmt_presenter.cpp
+@@ -142,2 +142,3 @@
++  metadata.native_level = is_hdr || sample_count_ > 1 ? 0 : 1;
+   metadata.edr_scale = 1.0;
+   metadata.max_display_luminance = headroom * 100;
+@@ -182,3 +183,7 @@
++  bool matched = backbuffer.width() == (uint64_t)width && backbuffer.height() == (uint64_t)height;
++  auto format = layer_props_.pixel_format;
++  bool sdr8 = format == WMTPixelFormatBGRA8Unorm || format == WMTPixelFormatRGBA8Unorm;
++  metadata.native_level = native_.level(metadata.native_level && matched && sdr8, width, height);
+   encoder.setFragmentBytes(&metadata, sizeof(metadata), 0);
+-  if (backbuffer.width() == (uint64_t)width && backbuffer.height() == (uint64_t)height) {
++  if (matched) {
+     encoder.setRenderPipelineState(present_blit_);
+--- a/src/dxmt/dxmt_command.metal
++++ b/src/dxmt/dxmt_command.metal
+@@ -310,5 +310,7 @@
++#include "Native.metal"
+ struct DXMTPresentMetadata {
+   float edr_scale;
+   float max_content_luminance;
+   float max_display_luminance;
++  uint native_level;
+ };
+@@ -339,2 +341,6 @@
+   float3 output_rgb = output.xyz;
++  if (!present_backbuffer_is_ms && present_backbuffer_size_matched &&
++      !present_hdr_pq && !present_with_hdr_metadata && meta.native_level != 0)
++    output_rgb = idvNative(source, uint2(input.position.xy), output_rgb,
++                          meta.native_level, present_backbuffer_is_srgb);
+   if (present_gamma_enabled && !present_hdr_pq && !present_with_hdr_metadata) {

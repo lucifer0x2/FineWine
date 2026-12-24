@@ -16,6 +16,7 @@
 #      (tests/runtime/precise-pages.c)
 #   4d. never runs x86 code in its old form after a program rewrote it without notice
 #      (tests/runtime/code-rewrite-silent.c)
+#   4d2. translates large generated code in a time in proportion to its size (tests/runtime/code-large.c)
 #   4e. with FINEWINE_TEST_VCRUNTIME140=/path/to/vcruntime140.dll, loads Wine's msvcp140 with
 #      Microsoft's local x64 vcruntime140 in a separate prefix (tests/runtime/mixed-vcruntime.sh)
 #   5. creates a Vulkan device and renders with Direct3D 12, both through MoltenVK, from ARM64 and
@@ -396,6 +397,15 @@ else
       *) fail "silent code rewriting: x64: '$out'; x64 with every block checked: '$out2'; 32-bit: '$out3'" ;; esac
   else
     fail "could not build tests/runtime/code-rewrite-silent.c"; tail -n 3 "$WORK/code-rewrite-silent-build.log"
+  fi
+  # Translating a large function in writable memory must take a time in proportion to its size, not to the
+  # square of it (patches/fex/0024): games run thousands of generated instructions at a time.
+  if "$MINGW" -O1 -o "$WORK/code-large.exe" "$REPO/tests/runtime/code-large.c" >"$WORK/code-large-build.log" 2>&1; then
+    out="$("$RT/bin/wine" "$WORK/code-large.exe" </dev/null 2>/dev/null | tr -d '\r')"
+    case "$out" in *"code-large: ok") pass "x64: large generated code translates in a time in proportion to its size" ;;
+      *) fail "large generated code: '$out'" ;; esac
+  else
+    fail "could not build tests/runtime/code-large.c"; tail -n 3 "$WORK/code-large-build.log"
   fi
   # Honkai: Star Rail's two start-up workarounds (runtime patch 0057): the first connection is
   # refused and the first signature-catalogue lookup succeeds, for StarRail.exe or when asked

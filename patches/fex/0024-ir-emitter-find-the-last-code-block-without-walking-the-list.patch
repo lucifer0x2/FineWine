@@ -1,0 +1,90 @@
+IR: find the last code block without walking the whole list (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+A new code block at the end of the list was found by walking there from the
+current block. Code in writable executable memory gets a check for every guest
+instruction (0020), and each check puts a block at the end, so translating such
+a function took a time that grew with the square of its length. A function has
+up to 5000 instructions in one translation.
+
+Programs that compile regular expressions generate such code each time they
+run them. In one game every chat message stopped the main thread for about
+3.5 s, two thirds of it in this one loop. Start the search at the block that was
+put at the end last. Only blocks inserted behind it since remain to be walked.
+
+Tests: tests/runtime/code-large.c, 8002 instructions, first run 113.5 ms before
+and 7.8 ms after (M3 Pro). code-rewrite.c, code-rewrite-silent.c and
+code-remap.c in default and full SMC modes.
+
+diff --git a/FEXCore/Source/Interface/IR/IREmitter.cpp b/FEXCore/Source/Interface/IR/IREmitter.cpp
+index 6c8ed5d..3b7591f 100644
+--- a/FEXCore/Source/Interface/IR/IREmitter.cpp
++++ b/FEXCore/Source/Interface/IR/IREmitter.cpp
+@@ -95,6 +95,7 @@ void IREmitter::ResetWorkingList() {
+   InvalidNode = reinterpret_cast<Ref>(DualListData.ListAllocate(sizeof(OrderedNode)));
+   memset(InvalidNode, 0, sizeof(OrderedNode));
+   CurrentCodeBlock = nullptr;
++  EndSearchBlock = nullptr;
+ }
+ 
+ void IREmitter::ReplaceAllUsesWithRange(Ref Node, Ref NewNode, AllNodesIterator Begin, AllNodesIterator End) {
+@@ -148,10 +149,16 @@ void IREmitter::RemoveArgUses(Ref Node) {
+ }
+ 
+ void IREmitter::RemovePostRA(Ref Node) {
++  if (Node == EndSearchBlock) {
++    EndSearchBlock = nullptr;
++  }
+   Node->Unlink(DualListData.ListBegin());
+ }
+ 
+ void IREmitter::Remove(Ref Node) {
++  if (Node == EndSearchBlock) {
++    EndSearchBlock = nullptr;
++  }
+   RemoveArgUses(Node);
+ 
+   Node->Unlink(DualListData.ListBegin());
+@@ -167,8 +174,9 @@ IREmitter::IRPair<IROp_CodeBlock> IREmitter::CreateNewCodeBlockAfter(Ref insertA
+   } else {
+     LOGMAN_THROW_A_FMT(CurrentCodeBlock != nullptr, "CurrentCodeBlock must not be null here");
+ 
+-    // Find last block
+-    auto LastBlock = CurrentCodeBlock;
++    // Find last block. Walking there from the current block each time takes a time that grows with the square of the
++    // number of blocks, and code in writable memory gets a new block at the end for every instruction.
++    auto LastBlock = EndSearchBlock ? EndSearchBlock : CurrentCodeBlock;
+ 
+     while (LastBlock->Header.Next.GetNode(DualListData.ListBegin()) != InvalidNode) {
+       LastBlock = LastBlock->Header.Next.GetNode(DualListData.ListBegin());
+@@ -176,6 +184,7 @@ IREmitter::IRPair<IROp_CodeBlock> IREmitter::CreateNewCodeBlockAfter(Ref insertA
+ 
+     // Append it after the last block
+     LinkCodeBlocks(LastBlock, CodeNode);
++    EndSearchBlock = CodeNode;
+   }
+ 
+   SetWriteCursor(OldCursor);
+diff --git a/FEXCore/Source/Interface/IR/IREmitter.h b/FEXCore/Source/Interface/IR/IREmitter.h
+index 711ab54..32ef786 100644
+--- a/FEXCore/Source/Interface/IR/IREmitter.h
++++ b/FEXCore/Source/Interface/IR/IREmitter.h
+@@ -419,6 +419,7 @@ public:
+     for (auto& CodeBlock : CodeBlocks) {
+       CodeBlock = CodeBlock->Wrapped(rhs.DualListData.ListBegin()).GetNode(DualListData.ListBegin());
+     }
++    EndSearchBlock = nullptr;
+   }
+ 
+   void SetWriteCursor(Ref Node) {
+@@ -542,6 +543,9 @@ protected:
+ 
+   Ref InvalidNode {};
+   Ref CurrentCodeBlock {};
++  // FineWine: the block that was last put at the end of the list. The search for the end starts here. Blocks may
++  // have been inserted behind it since, but never many.
++  Ref EndSearchBlock {};
+   fextl::vector<Ref> CodeBlocks;
+   uint64_t Entry {};
+   bool SupportsTSOImm9 {};

@@ -1,0 +1,38 @@
+--- a/src/dxmt/dxmt_presenter.hpp
++++ b/src/dxmt/dxmt_presenter.hpp
+@@ -7,2 +7,2 @@
+-#include "Native.hpp"
++#include "Comparison.hpp"
+ #include <atomic>
+@@ -79,3 +79,3 @@
+   WMT::Device device_;
+-  NativeControl native_;
++  ComparisonControl native_;
+   WMT::MetalLayer layer_;
+--- a/src/dxmt/dxmt_presenter.cpp
++++ b/src/dxmt/dxmt_presenter.cpp
+@@ -142,2 +142,2 @@
+-  metadata.native_level = is_hdr || sample_count_ > 1 ? 0 : 1;
++  metadata.native_level = is_hdr ? 1 : sample_count_ > 1 ? 2 : 0;
+   metadata.edr_scale = 1.0;
+@@ -185,3 +185,3 @@
+   bool sdr8 = format == WMTPixelFormatBGRA8Unorm || format == WMTPixelFormatRGBA8Unorm;
+-  metadata.native_level = native_.level(metadata.native_level && matched && sdr8, width, height);
++  metadata.native_level = native_.level(metadata.native_level, matched, sdr8, width, height);
+   encoder.setFragmentBytes(&metadata, sizeof(metadata), 0);
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -895,2 +895,3 @@
+         ctx.upscale(backbuffer, upscaled, scaler);
++        state.metadata.native_level |= 128;
+         ctx.present(upscaled, presenter, vsync_duration, state.metadata);
+--- a/src/dxmt/dxmt_command.metal
++++ b/src/dxmt/dxmt_command.metal
+@@ -310,2 +310,3 @@
+ #include "Native.metal"
++#include "Comparison.metal"
+ struct DXMTPresentMetadata {
+@@ -344,2 +345,2 @@
+-    output_rgb = idvNative(source, uint2(input.position.xy), output_rgb,
++    output_rgb = idvCompare(source, uint2(input.position.xy), output_rgb,
+                           meta.native_level, present_backbuffer_is_srgb);

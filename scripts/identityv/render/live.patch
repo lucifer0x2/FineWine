@@ -1,0 +1,122 @@
+--- a/src/dxmt/dxmt_command.metal
++++ b/src/dxmt/dxmt_command.metal
+@@ -18,5 +18,5 @@
+  */
+
+-#include <metal_common>
++#include <metal_stdlib>
+ #include <metal_texture>
+ #include <metal_math>
+@@ -310,4 +310,5 @@
+ #include "Native.metal"
+ #include "SSAO.metal"
++#include "Live.metal"
+ #include "Comparison.metal"
+ struct DXMTPresentMetadata {
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -36,4 +36,5 @@
+ #include "airconv_public.h"
+ #include <cassert>
++#include "Effects.hpp"
+
+ #define DXMT_IMPLEMENT_ME __builtin_unreachable();
+@@ -41,4 +42,5 @@
+
+ namespace dxmt {
++#include "Live.hpp"
+
+ constexpr size_t kCommandChunkCPUHeapSize = 0x400000;
+@@ -256,4 +258,5 @@
+
+ struct SpatialUpscaleData : EncoderData {
++  uint32_t graphics = 0;
+   WMT::Reference<WMT::Texture> backbuffer;
+   WMT::Reference<WMT::Texture> upscaled;
+@@ -671,5 +674,5 @@
+   void present(Rc<Texture> &texture, Rc<Presenter> &presenter, double after, DXMTPresentMetadata metadata);
+
+-  void upscale(Rc<Texture> &texture, Rc<Texture> &upscaled, Rc<SpatialScaler> &scaler);
++  void upscale(Rc<Texture> &texture, Rc<Texture> &upscaled, Rc<SpatialScaler> &scaler, uint32_t graphics = 0);
+
+   void upscaleTemporal(
+@@ -839,4 +842,5 @@
+   // could die at start in newComputePipelineStateWithDescriptor on a garbage device.
+   WMT::Device device_;
++  LiveGraphics live_;
+
+ public:
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -549,5 +549,5 @@
+
+ void
+-ArgumentEncodingContext::upscale(Rc<Texture> &texture, Rc<Texture> &upscaled, Rc<SpatialScaler> &scaler) {
++ArgumentEncodingContext::upscale(Rc<Texture> &texture, Rc<Texture> &upscaled, Rc<SpatialScaler> &scaler, uint32_t graphics) {
+   assert(!encoder_current);
+   auto encoder_info = allocate<SpatialUpscaleData>();
+@@ -557,4 +557,5 @@
+   encoder_info->fence_update = {encoder_info->id};
+   encoder_info->scaler = scaler;
++  encoder_info->graphics = graphics;
+
+   encoder_current = encoder_info;
+@@ -1088,4 +1089,6 @@
+     case EncoderType::Present: {
+       auto data = static_cast<PresentData *>(current);
++      data->metadata.native_level |= live_.encoded;
++      live_.encoded = 0;
+       auto t0 = clock::now();
+       auto drawable = data->presenter->encodeCommands(
+@@ -1164,5 +1167,10 @@
+     case EncoderType::Ssao: {
+       auto data = static_cast<SsaoData *>(current);
+-      encodeSsao(cmdbuf, *data, fence_pool_);
++      live_.material(device_, cmdbuf, *data, fence_pool_);
++      if (data->shadow && data->classic) {
++        encodeSsao(cmdbuf, *data, fence_pool_);
++        live_.encoded |= 1u << 20;
++      } else if (data->shadow) live_.shade(device_, lib.getLibrary(), cmdbuf, *data, fence_pool_);
++      live_.change(device_, cmdbuf, *data, fence_pool_);
+       data->~SsaoData();
+       break;
+@@ -1177,5 +1184,5 @@
+       begin_scaler.endEncoding();
+
+-      cmdbuf.encodeSpatialScale(data->scaler->scaler(), data->backbuffer, data->upscaled, data->scaler->fence());
++      live_.spatial(device_, lib.getLibrary(), cmdbuf, *data);
+
+       auto end_scaler = cmdbuf.blitCommandEncoder();
+--- a/src/d3d11/SsaoMatch.hpp
++++ b/src/d3d11/SsaoMatch.hpp
+@@ -90,4 +90,5 @@
+
+ public:
++  uint32_t graphicsRequest() const { return applied ? applied : controls.graphicsRequest(); }
+   template<class Device, class State, class Stage, class Submit>
+   void afterDraw(Device &device, State &state, Stage &ps, bool scissor, Submit submit) {
+--- a/src/d3d11/DepthTrace.hpp
++++ b/src/d3d11/DepthTrace.hpp
+@@ -67,5 +67,5 @@
+
+ public:
+-  const bool contact = env::getEnvVar("IDV_NATIVE_RENDER") == "v3";
++  const bool contact = env::getEnvVar("IDV_NATIVE_RENDER") == "v4";
+   const bool flow = env::getEnvVar("DXMT_IDV_DEPTH") == "flow" &&
+                     (contact || env::getEnvVar("IDV_NATIVE_RENDER") == "v2");
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -884,5 +884,5 @@
+       upscaling = metalfx_scaler.ptr() != nullptr && upscaled_backbuffer_.ptr() != nullptr;
+     }
+-    auto contact = device_->depthTrace.applied & ~255u;
++    auto contact = device_->depthTrace.graphicsRequest() & ~255u;
+     if (device_->depthTrace.enabled) {
+       auto input = backbuffer_->texture();
+@@ -908,5 +908,5 @@
+         scaler_info.output_width = upscaled->width();
+         scaler_info.output_height = upscaled->height();
+-        ctx.upscale(backbuffer, upscaled, scaler);
++        ctx.upscale(backbuffer, upscaled, scaler, state.metadata.native_level ? 0u : contact);
+         state.metadata.native_level |= 128 | contact;
+         ctx.present(upscaled, presenter, vsync_duration, state.metadata);

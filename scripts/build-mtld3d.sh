@@ -100,7 +100,7 @@ fetch_source(){
   SRC_COMMIT="$(git -C "$SRC" rev-parse -q --verify "refs/tags/$MTLD3D_VERSION^{commit}" 2>/dev/null)" \
     || die "$SRC has no tag $MTLD3D_VERSION after fetching it from $MTLD3D_GIT"
   lock_check "mtld3d $MTLD3D_VERSION" "$SRC_COMMIT" "$MTLD3D_COMMIT"
-  # Back to the tag's commit (the pinned one, or with FINEWINE_UNLOCKED=1 whatever the tag is)
+  # Always build the exact pinned commit.
   # with nothing of an earlier build's patches; cargo's output (unix/target, ignored by the
   # project) stays, so a rebuild is incremental.
   git -C "$SRC" checkout -q -f --detach "$SRC_COMMIT"
@@ -173,13 +173,7 @@ built_so_matches(){
     echo "WARNING: $BUILT_SO was built from mtld3d $version, not $MTLD3D_VERSION: run 'build' again" >&2
     return 1
   fi
-  case "$commit" in
-    "$MTLD3D_COMMIT"*) ;;
-    *) if [ "${FINEWINE_UNLOCKED:-0}" != "1" ]; then
-         echo "WARNING: $BUILT_SO was built from commit $commit, but finewine-sources.lock pins $MTLD3D_COMMIT: run 'build' again" >&2
-         return 1
-       fi ;;
-  esac
+  [ "$commit" = "$MTLD3D_COMMIT" ] || return 1
   if [ "$patches" != "$(patch_set)" ]; then
     echo "WARNING: $BUILT_SO was built with other patches ($patches): run 'build' again" >&2
     return 1

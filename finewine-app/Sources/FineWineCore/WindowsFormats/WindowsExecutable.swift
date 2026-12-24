@@ -9,7 +9,7 @@ public enum WindowsExecutable {
     /// The uniform type identifiers for `extensions`. `.exe` has a system-declared type; the
     /// one for `.msi` is declared in FineWine's Info.plist.
     public static let exeTypeIdentifier = "com.microsoft.windows-executable"
-    public static let msiTypeIdentifier = "io.github.stoicswe.finewine.msi-installer"
+    public static let msiTypeIdentifier = "io.github.lucifer0x2.finewine.msi-installer"
     public static let typeIdentifiers = [exeTypeIdentifier, msiTypeIdentifier]
 
     /// True when the file is a 32-bit Windows program, which FineWine's runtime cannot run (a

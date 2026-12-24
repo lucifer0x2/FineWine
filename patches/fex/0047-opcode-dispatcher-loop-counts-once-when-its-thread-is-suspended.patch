@@ -1,0 +1,37 @@
+Opcode dispatcher: LOOP counts once when its thread is suspended (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+LOOP, LOOPE and LOOPNE count RCX down and jump. The jump back looks for a suspend
+request, and the thread then stands at the address of the instruction, but with
+RCX already counted down. GetThreadContext showed that, and after ResumeThread
+the instruction ran again and counted twice.
+
+The jump back now has a block of its own with the address of its target, where
+these registers belong. One more branch in each round of such a loop.
+
+Test: tests/runtime/loop-suspend.c, M3 Pro, x64 and 32-bit. Before, 9 of 9 loops
+were too short and the registers wrong at every stop in each of three runs,
+after none.
+
+diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+index 356fc3b..a1c10b7 100644
+--- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
+@@ -805,7 +805,15 @@ void OpDispatchBuilder::LoopOp(OpcodeArgs) {
+ 
+     // Taking branch block
+     if (TrueBlock != JumpTargets.end()) {
+-      SetTrueJumpTarget(CondJump_, TrueBlock->second.BlockEntry);
++      // FineWine: a jump back looks for a suspend request, and a thread that stops there goes on at the address of the last
++      // instruction. That would be this one, which has already counted RCX down, and it would do so again. So the jump has a block
++      // of its own, with the address of its target.
++      auto JumpTarget = CreateNewCodeBlockAtEnd();
++      SetTrueJumpTarget(CondJump_, JumpTarget);
++      SetCurrentCodeBlock(JumpTarget);
++      StartNewBlock();
++      _GuestOpcode(Target - Entry);
++      Jump(TrueBlock->second.BlockEntry);
+     } else {
+       // Make sure to start a new block after ending this one
+       auto JumpTarget = CreateNewCodeBlockAtEnd();

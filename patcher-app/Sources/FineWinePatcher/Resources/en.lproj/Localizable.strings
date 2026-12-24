@@ -6,7 +6,6 @@
 "app.title" = "FineWine Patcher";
 "app.subtitle" = "Creates a patched copy of CrossOver %1$@ so Arknights: Endfield runs on Apple Silicon.";
 "app.unofficial_disclaimer" = "Unofficial software — not affiliated with CodeWeavers, Gryphline/Hypergryph, Tencent, or Apple. Requires your own licensed copy of CrossOver %1$@ and your own copy of the game.";
-"app.telemetry_notice" = "Usage statistics are never sent automatically. After each patch or Automated Setup run, a dialog shows the exact anonymous report and asks whether to send it.";
 "app.licenses" = "Licenses…";
 "app.buy_crossover" = "Buy CrossOver…";
 "app.language" = "Language";

@@ -26,7 +26,8 @@
 # A failure stops the script. The runtime in build/finewine-runtime is only replaced once the
 # new one has been built.
 #
-# Usage:  scripts/build-finewine.sh [all|runtime|app]
+# Usage:  scripts/build-finewine.sh [all|runtime|app|identityv]
+#   identityv check|build  checked, minimal local candidate with offline compilation
 #   all      (default) steps 1-8
 #   runtime  steps 1-7
 #   app      step 8 only
@@ -35,7 +36,7 @@
 #   SKIP_ARCHIVE=1  skip step 7
 #   KOSMICKRISP     whether KosmicKrisp and vkd3d-proton are built and put in the runtime:
 #                   unset  when this Mac can build KosmicKrisp (macOS 26 or later with Homebrew's
-#                          LLVM at the locked major version; scripts/build-kosmickrisp.sh host
+#                          LLVM at the locked version; scripts/build-kosmickrisp.sh host
 #                          says); otherwise a note, and a runtime without the two. A build
 #                          that starts and fails stops the script.
 #                   1      always; a Mac that cannot build them is an error
@@ -54,6 +55,10 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET="${1:-all}"
+if [ "$TARGET" = identityv ]; then
+  shift
+  exec /bin/bash "$REPO/scripts/identityv/build.sh" "$@"
+fi
 case "$TARGET" in
   all|runtime|app) ;;
   *) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;

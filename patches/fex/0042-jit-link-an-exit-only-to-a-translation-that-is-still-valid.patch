@@ -1,0 +1,50 @@
+JIT: link an exit only to a translation that is still valid (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+ExitFunctionLink looked up the target, let go of the locks, took them again and
+linked. If the guest's code changed in between, all links to the old translation
+had already been undone, and the new one stayed. No later change found it, so this
+exit went on running the old code.
+
+It happens when threads change code that shares a 16 KB page, because a change
+drops the translations of the whole page.
+
+Look the target up again under the lock. If it is gone, go back to the
+dispatcher, which translates it.
+
+Tests: tests/runtime/code-far-links.c, four threads that each change functions
+of their own. x64 on an M3 Pro: 714, 1125 and 849 wrong results in three runs
+before, none in four runs after. 32-bit programs did not show it.
+
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index 4713290..c9305f4 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -567,7 +567,6 @@ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEX
+   // See ExitFunction in BranchOps.cpp for an assembly level view of the handled cases.
+   uintptr_t JumpThunkStartAddress = reinterpret_cast<uintptr_t>(Record) - 0x10;
+   uintptr_t CallerAddress = JumpThunkStartAddress + Record->CallerOffset;
+-  auto BranchOffset = HostCode / 4 - CallerAddress / 4;
+ 
+   uint32_t ExpectedKnownCallMarkerInst = 0;
+   ARMEmitter::Emitter ExpectedKnownCallMarkerEmit(reinterpret_cast<uint8_t*>(&ExpectedKnownCallMarkerInst), 4);
+@@ -579,6 +578,18 @@ uint64_t Arm64JITCore::ExitFunctionLink(FEXCore::Core::CpuStateFrame* Frame, FEX
+   // Lock here is necessary to prevent simultaneous linking and delinking
+   auto lk = Thread->LookupCache->AcquireWriteLock();
+ 
++  // FineWine: no lock was held since the target was looked up. If its code changed meanwhile, the old translation has
++  // already been unlinked everywhere, and a link made now would stay. Take what is valid under the lock.
++  const auto& Blocks = Thread->LookupCache->Shared->BlockList;
++  if (const auto Block = Blocks.find(GuestRip); Block != Blocks.end()) {
++    HostCode = Block->second.HostCode;
++  } else {
++    Frame->State.rip = GuestRip;
++    return Frame->Pointers.DispatcherLoopTop;
++  }
++
++  auto BranchOffset = HostCode / 4 - CallerAddress / 4;
++
+   // For non-calls, this would extend into the block's code, however that's fine as an out-of-range adr would never
+   // be generated avoiding any false positives.
+   uintptr_t KnownCallMarkerAddr = CallerAddress - 0x8;

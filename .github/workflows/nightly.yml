@@ -1,47 +1,8 @@
-# nightly.yml — nightly snapshot releases of the patched Wine builder, gated on change.
-#
-# Pipeline (runs on the default branch only — GitHub runs `schedule` there):
-#   1. `changes` — decide, for each of the two apps, whether it has to be built:
-#        patcher  FineWine Patcher.app and the patched Wine modules for CrossOver
-#        app      FineWine.app with its own Wine runtime (hours)
-#      Each is compared with the newest nightly that carries it: the patcher with the newest
-#      snapshot that has a `finewine-patcher-…zip`, the app with the newest that has a
-#      `FineWine-…zip`. It is built when files it is built from have changed since then
-#      (.github/scripts/nightly-components.sh says which files those are). So a change to
-#      the app alone builds the app alone, a change to the patcher alone the patcher alone,
-#      and one that failed to build is tried again the next night, because the snapshot it
-#      is compared with is still the old one. Each is also compared with the newest published
-#      release (the highest `release/<version>` branch with a `<version>` tag): when main
-#      has no build-affecting changes since that release, it is not built, because the
-#      release already ships it. A manual dispatch builds what it is asked for
-#      (both by default). Days without changes produce no build and no release.
-#   2. `build`    — the patcher: the build-wine reusable workflow (fresh build at HEAD).
-#      `finewine` — the app: build-finewine-full.yml, in parallel.
-#      Each runs only when `changes` asked for it.
-#   3. `release` — download the artifacts of whatever was built and succeeded, and publish
-#      them as a NEW GitHub PRE-release on every run, tagged `nightly_<CrossOver version>.<UTC date>_<sha>`
-#      (e.g. `nightly_26.3.0.20260925_55ae553e…`). Each snapshot keeps its own assets and
-#      notes — nothing is replaced, moved, or deleted — and the newest prerelease sorts to
-#      the top of the Releases page.
-#
-# Notes:
-#   - cron timing is best-effort (GitHub may delay scheduled runs by minutes to hours).
-#   - The published .app is ad-hoc signed: right-click → Open on first launch.
-#   - LGPL-2.1-or-later: the release notes point at the exact CrossOver source tarball
-#     (the "complete corresponding source" = this repo's patches + that tarball).
-#   - When BLUESKY_HANDLE + BLUESKY_APP_PASSWORD are configured, each NEW snapshot posts a
-#     Bluesky thread (template: Type / Version / Build time / Download; replies = commits).
-#   - When the Discord bot (DISCORD_BOT_TOKEN secret + DISCORD_CHANNEL_ID variable) or a
-#     DISCORD_WEBHOOK_URL secret is configured, each NEW snapshot is also announced on Discord
-#     (AI summary of the commits + the commit list). DISCORD_NIGHTLY_CHANNEL_ID (variable)
-#     posts nightlies to another channel; DISCORD_NIGHTLY_ROLE_ID (variable) pings another
-#     role than the release role (DISCORD_RELEASE_ROLE_ID).
+# This fork publishes nightly builds only on manual dispatch.
 
 name: nightly
 
 on:
-  schedule:
-    - cron: "0 5 * * *" # daily 05:00 UTC (01:00 ET)
   workflow_dispatch: # manual override: always builds + releases
     inputs:
       components:
@@ -222,8 +183,6 @@ jobs:
       cx_version: "26.3.0"
       runner: "xcode-27" # macOS 27.0 + Xcode 27.0 RC; change to macos-26 for the GA image
       build_patcher_app: true
-      # Without this, build-app.sh stamps its default "1.1.0", so wizard telemetry from
-      # nightly users reports a stale version that never existed for that build.
       app_version: nightly-${{ needs.changes.outputs.short_sha }}
 
   finewine:

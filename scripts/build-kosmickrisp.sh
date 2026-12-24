@@ -44,7 +44,7 @@
 #         `all` builds the dependencies only when they are missing or their pins have changed;
 #         `deps` always builds them again.
 # Needs:  macOS 26 or later on Apple silicon, Xcode's command line tools, and from Homebrew:
-#         llvm (major version BREW_LLVM_MAJOR), zstd, meson, ninja, cmake, pkgconf, python3.
+#         llvm, zstd, meson, ninja, cmake, pkgconf, python3 at the pinned versions.
 #         Network for the first run (the sources, and the Python packages Mesa's build uses).
 # Env:    BUILD_DIR (default ./build), RUNTIME_DIR (default none: nothing is installed into a
 #         runtime), KK_PATCHES (default patches/kosmickrisp), KK_LLVM (default Homebrew's llvm),
@@ -65,7 +65,7 @@
 #         KK_VULKAN_INCLUDE: the Vulkan headers for the load test (default Mesa's, in the source).
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-. "$REPO/scripts/lib/sources-lock.sh"; lock_load   # MESA_*, BREW_LLVM_MAJOR
+. "$REPO/scripts/lib/sources-lock.sh"; lock_load
 BUILD_DIR="${BUILD_DIR:-$REPO/build}"
 RUNTIME_DIR="${RUNTIME_DIR:-}"
 KK_PATCHES="${KK_PATCHES:-$REPO/patches/kosmickrisp}"
@@ -117,8 +117,7 @@ check_host(){
   done
   [ -x "$KK_LLVM/bin/llvm-config" ] || die "no LLVM at $KK_LLVM (brew install llvm)"
   local got; got="$("$KK_LLVM/bin/llvm-config" --version)"
-  [ "${got%%.*}" = "${BREW_LLVM_MAJOR:-${got%%.*}}" ] \
-    || lock_fail "LLVM at $KK_LLVM is $got; finewine-sources.lock expects major version $BREW_LLVM_MAJOR"
+  lock_check "LLVM" "$got" "${BREW_LLVM_VERSION%_*}"
   LLVM_VERSION="$got"
 }
 
@@ -131,6 +130,10 @@ deps_stamp(){
 
 fetch_commit(){   # <what> <url> <commit> <folder>
   local what="$1" url="$2" commit="$3" dir="$4"
+  if [ "${IDV_PROFILE:-}" = minimal ]; then
+    lock_check "$what" "$(git -C "$dir" rev-parse HEAD)" "$commit"
+    return
+  fi
   rm -rf "$dir"; git init -q "$dir"
   git -C "$dir" fetch -q --depth 1 "$url" "$commit" 2>/dev/null \
     || git -C "$dir" fetch -q "$url" || die "could not fetch $url"
@@ -168,7 +171,9 @@ cmd_deps(){
       -DSPIRV_WERROR=OFF -DSPIRV_TOOLS_BUILD_STATIC=ON
   # SPIRV-Tools also builds one shared library whatever it is told. Mesa must not find it.
   rm -f "$DEPS"/lib/libSPIRV-Tools-shared.dylib "$DEPS"/lib/pkgconfig/SPIRV-Tools-shared.pc
-  cmake_install spirv-llvm-translator "$TRANSLATOR_SRC" "$TOP/deps-spirv-llvm-translator" \
+  # The CMake export still names the removed dylib. Use the private static .pc file.
+  PKG_CONFIG_LIBDIR="$DEPS/lib/pkgconfig" PKG_CONFIG_PATH= \
+    cmake_install spirv-llvm-translator "$TRANSLATOR_SRC" "$TOP/deps-spirv-llvm-translator" \
       -DLLVM_DIR="$KK_LLVM/lib/cmake/llvm" -DLLVM_SPIRV_INCLUDE_TESTS=OFF \
       -DLLVM_EXTERNAL_SPIRV_HEADERS_SOURCE_DIR="$HEADERS_SRC"
   [ -f "$DEPS/lib/libSPIRV-Tools.a" ] && [ -f "$DEPS/lib/libLLVMSPIRVLib.a" ] \
@@ -199,8 +204,14 @@ deps_host_parts(){
   log "Python packages for Mesa's build ($MESA_PYTHON_PACKAGES)"
   rm -rf "$VENV"
   "$PYTHON" -m venv "$VENV" || die "could not make a Python environment with $PYTHON"
-  # shellcheck disable=SC2086 # a list of package==version words
-  "$VENV/bin/pip" install --quiet --disable-pip-version-check $MESA_PYTHON_PACKAGES > "$TOP/deps-python.log" 2>&1 \
+  local wheels=(--no-cache-dir)
+  if [ "${IDV_PROFILE:-}" = minimal ]; then
+    lock_check pip "$("$VENV/bin/python" -I -m pip --version | awk '{print $2}')" "$IDV_PIP_VERSION"
+    wheels+=(--no-index --find-links "$BUILD_DIR/wheels")
+  fi
+  "$VENV/bin/python" -I -m pip --isolated install --require-hashes --only-binary=:all: \
+    --disable-pip-version-check --no-deps "${wheels[@]}" \
+    -r "$REPO/scripts/identityv/mesa-requirements.txt" > "$TOP/deps-python.log" 2>&1 \
     || die "pip failed, see $TOP/deps-python.log"
 }
 

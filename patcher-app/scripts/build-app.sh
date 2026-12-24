@@ -28,7 +28,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"          # patcher-app/
 REPO="$(cd "$HERE/.." && pwd)"
 APP_NAME="FineWine Patcher"
 EXE="FineWinePatcher"
-BUNDLE_ID="io.github.stoicswe.FineWinePatcher"
+BUNDLE_ID="io.github.lucifer0x2.FineWinePatcher"
 VERSION="${VERSION:-1.1.0}"
 PAYLOAD_DIR="${PAYLOAD_DIR:-$REPO/build/wine-build64}"
 MOLTENVK_DIR="${MOLTENVK_DIR:-$REPO/build/moltenvk-out}"
@@ -45,29 +45,7 @@ if [ ! -d "$PAYLOAD_DIR" ] && [ -d "$REPO/dist/endfield-wine-modules" ]; then
   PAYLOAD_DIR="$REPO/dist/endfield-wine-modules"
 fi
 
-# If neither exists and we're not explicitly allowing missing payload, try fetching the release tarball
-if [ ! -d "$PAYLOAD_DIR" ] && [ "${ALLOW_MISSING_PAYLOAD:-0}" != "1" ]; then
-  echo "Attempting to fetch pre-built modules from GitHub release..."
-  mkdir -p "$REPO/dist"
-  if command -v gh >/dev/null 2>&1 && gh release download --repo stoicswe/Endfield_FineWine -p "endfield-wine-modules.tar.gz" -D /tmp 2>/dev/null; then
-    tar -xzf /tmp/endfield-wine-modules.tar.gz -C "$REPO/dist"
-    PAYLOAD_DIR="$REPO/dist/endfield-wine-modules"
-  else
-    # curl fallback with a byte-accurate progress bar (Content-Length best effort)
-    url="https://github.com/stoicswe/Endfield_FineWine/releases/download/1.2.0/endfield-wine-modules.tar.gz"
-    mkdir -p "$HERE/build"
-    len=$(curl -sIL "$url" | grep -i '^content-length:' | tail -n 1 | tr -dc '0-9') || len=0
-    case "$len" in ''|*[!0-9]*) len=0 ;; esac
-    [ "$len" -gt 0 ] && { UI_PROBE_FILE="/tmp/endfield-wine-modules.tar.gz"; UI_PROBE_TOTAL="$len"; }
-    ui_run "$HERE/build/payload-download.log" "downloading endfield-wine-modules.tar.gz" \
-      curl -fsSL "$url" -o /tmp/endfield-wine-modules.tar.gz || true
-    UI_PROBE_FILE=""; UI_PROBE_TOTAL=0
-    if [ -s /tmp/endfield-wine-modules.tar.gz ]; then
-      tar -xzf /tmp/endfield-wine-modules.tar.gz -C "$REPO/dist"
-      PAYLOAD_DIR="$REPO/dist/endfield-wine-modules"
-    fi
-  fi
-fi
+# Use locally staged modules only. The payload check below rejects missing modules.
 ui_end
 
 CODESIGN_ID="${CODESIGN_ID:--}"

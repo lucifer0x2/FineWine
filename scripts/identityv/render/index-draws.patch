@@ -1,0 +1,91 @@
+d3d11: a draw with indices does not use a pipeline without them (FineWine)
+
+Geometry and tessellation pipelines read the indices themselves, so the format of
+the index buffer is part of them. The context kept its pipeline until a state
+changed, and neither the kind of draw nor the index format counts as one. So
+DrawIndexed right after Draw ran the pipeline without indices, and drew other
+vertices. Remember the format that the pipeline was made for, and compare it.
+Ordinary pipelines do not depend on it and are not affected.
+
+Tests: tests/runtime/d3d11-pipeline-cases.c, geometry and tessellation.
+
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 54ec2ef..234a2bd 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -4686,6 +4686,15 @@ public:
+     return ptr ? ptr->GetManagedShader() : nullptr;
+   };
+ 
++  template <bool IndexedDraw>
++  SM50_INDEX_BUFFER_FORMAT
++  GetPipelineIndexFormat() {
++    if constexpr (!IndexedDraw)
++      return SM50_INDEX_BUFFER_FORMAT_NONE;
++    return state_.InputAssembler.IndexBufferFormat == DXGI_FORMAT_R32_UINT ? SM50_INDEX_BUFFER_FORMAT_UINT32
++                                                                          : SM50_INDEX_BUFFER_FORMAT_UINT16;
++  }
++
+   template <bool IndexedDraw>
+   void
+   InitializeGraphicsPipelineDesc(MTL_GRAPHICS_PIPELINE_DESC &Desc) {
+@@ -4737,20 +4746,15 @@ public:
+     } else {
+       Desc.GSStripTopology = false;
+     }
+-    if constexpr (IndexedDraw) {
+-      Desc.IndexBufferFormat = state_.InputAssembler.IndexBufferFormat == DXGI_FORMAT_R32_UINT
+-                                   ? SM50_INDEX_BUFFER_FORMAT_UINT32
+-                                   : SM50_INDEX_BUFFER_FORMAT_UINT16;
+-    } else {
+-      Desc.IndexBufferFormat = SM50_INDEX_BUFFER_FORMAT_NONE;
+-    }
++    Desc.IndexBufferFormat = GetPipelineIndexFormat<IndexedDraw>();
+     Desc.SampleCount = state_.OutputMerger.SampleCount;
+   }
+ 
+   template <bool IndexedDraw>
+   DrawCallStatus
+   FinalizeTessellationRenderPipeline() {
+-    if (cmdbuf_state == CommandBufferState::TessellationRenderPipelineReady)
++    if (cmdbuf_state == CommandBufferState::TessellationRenderPipelineReady &&
++        pipeline_index_format == GetPipelineIndexFormat<IndexedDraw>())
+       return DrawCallStatus::Tessellation;
+     auto HS = GetManagedShader<PipelineStage::Hull>();
+     if (!HS) {
+@@ -4810,6 +4814,7 @@ public:
+     });
+ 
+     cmdbuf_state = CommandBufferState::TessellationRenderPipelineReady;
++    pipeline_index_format = pipelineDesc.IndexBufferFormat;
+ 
+     if (previous_render_pipeline_state != CommandBufferState::TessellationRenderPipelineReady) {
+       state_.InputAssembler.VertexBuffers.set_dirty();
+@@ -4831,7 +4836,8 @@ public:
+   template <bool IndexedDraw>
+   DrawCallStatus
+   FinalizeGeometryRenderPipeline() {
+-    if (cmdbuf_state == CommandBufferState::GeometryRenderPipelineReady)
++    if (cmdbuf_state == CommandBufferState::GeometryRenderPipelineReady &&
++        pipeline_index_format == GetPipelineIndexFormat<IndexedDraw>())
+       return DrawCallStatus::Geometry;
+     if (!SwitchToRenderEncoder()) {
+       return DrawCallStatus::Invalid;
+@@ -4856,6 +4862,7 @@ public:
+     });
+ 
+     cmdbuf_state = CommandBufferState::GeometryRenderPipelineReady;
++    pipeline_index_format = pipelineDesc.IndexBufferFormat;
+ 
+     if (previous_render_pipeline_state != CommandBufferState::GeometryRenderPipelineReady) {
+       state_.InputAssembler.VertexBuffers.set_dirty();
+@@ -5201,6 +5208,9 @@ protected:
+   MTLD3D11Device *device;
+   CommandBufferState cmdbuf_state = CommandBufferState::Idle;
+   CommandBufferState previous_render_pipeline_state = CommandBufferState::Idle;
++  // FineWine: how the current geometry or tessellation pipeline reads indices, which it does itself. A draw of the other
++  // kind, or with another format, needs another one although no state has changed.
++  SM50_INDEX_BUFFER_FORMAT pipeline_index_format = SM50_INDEX_BUFFER_FORMAT_NONE;
+   ContextInternalState &ctx_state;
+   ContextInternalState::device_mutex_t &mutex;
+ 

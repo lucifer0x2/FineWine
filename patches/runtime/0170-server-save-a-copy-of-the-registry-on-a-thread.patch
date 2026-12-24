@@ -1,0 +1,464 @@
+From: FineWine
+Subject: [PATCH] server: Save a copy of the registry on a thread.
+
+Every 30 seconds the server writes the changed registry branches to disk,
+3 MB and more. That took its only main thread about 50 ms, in which it
+answered no request and no timeout expired. A program that waited for a
+timer or for any server call at that moment was late by as much.
+
+Copy the keys instead, in parts of 0.2 ms with other requests in between,
+and let a thread write the finished copy. If any key changes before the copy
+is complete, it starts again a second later, so it always has the keys of one
+moment. The fifth attempt has no pauses, 1 to 3 ms for 19,000 keys, so that a
+program that always changes keys can't prevent the save. The thread sees only the copy. At
+its end the server waits for the thread and then writes what is still dirty.
+
+Also keep the old file if any write to the new one failed. Only the result
+of fclose() counted, which tells about the last write: after a disk that was
+full for a moment a file with a hole replaced the good one.
+
+Generated-by: LLM
+---
+diff --git a/server/registry.c b/server/registry.c
+--- a/server/registry.c
++++ b/server/registry.c
+@@ -29,6 +29,8 @@
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <limits.h>
++#include <pthread.h>
++#include <signal.h>
+ #include <stdbool.h>
+ #include <stdio.h>
+ #include <stdarg.h>
+@@ -126,6 +128,9 @@
+ 
+ static const timeout_t ticks_1601_to_1970 = (timeout_t)86400 * (369 * 365 + 89) * TICKS_PER_SEC;
+ static const timeout_t save_period = 30 * -TICKS_PER_SEC;  /* delay between periodic saves */
++static const timeout_t copy_pause = -TICKS_PER_SEC / 1000;  /* delay between two parts of a copy */
++static const timeout_t copy_retry = -TICKS_PER_SEC;  /* delay before a new copy, after a key has changed */
++static const timeout_t copy_limit = TICKS_PER_SEC / 5000;  /* longest time to copy without a pause */
+ static struct timeout_user *save_timeout_user;  /* saving timer */
+ static enum prefix_type { PREFIX_UNKNOWN, PREFIX_32BIT, PREFIX_64BIT } prefix_type;
+ 
+@@ -133,7 +138,7 @@
+ static const WCHAR symlink_value[] = {'S','y','m','b','o','l','i','c','L','i','n','k','V','a','l','u','e'};
+ static const struct unicode_str symlink_str = { symlink_value, sizeof(symlink_value) };
+ 
+-static void set_periodic_save_timer(void);
++static void set_periodic_save_timer( timeout_t delay );
+ static struct key_value *find_value( const struct key *key, struct unicode_str name, int *index );
+ 
+ /* information about where to save a registry branch */
+@@ -147,6 +152,47 @@
+ static int save_branch_count;
+ static struct save_branch_info save_branch_info[MAX_SAVE_BRANCH_INFO];
+ 
++/* The periodic save.
++ *
++ * Writing all branches takes about 50 ms, and nobody gets an answer from the server meanwhile, so a frame of a
++ * game can be late by as much. Therefore the server only copies the keys, and a thread writes the copy.
++ *
++ * Even the copy takes some ms, so it is made in parts, with other requests in between. If one of them changes any
++ * key, the copy starts again. So it always holds the keys of one moment, and pointers to keys stay valid from one
++ * part to the next. make_dirty() counts the changes, without which none would be saved at all, and so does
++ * everything that links, unlinks or loads keys. The thread sees nothing but the finished copy. */
++
++struct copy_block
++{
++    struct copy_block *next;
++    size_t             size, used;
++    char               data[];
++};
++
++struct registry_copy  /* belongs to the main thread until save_thread_running is set, then to the thread */
++{
++    struct copy_block *blocks;     /* memory of all copied keys */
++    struct key        *keys[MAX_SAVE_BRANCH_INFO];  /* copied branches, NULL if they are clean */
++    int                no_memory;
++    int                debug;      /* debug_level when the thread starts */
++    int                branch;     /* branch that is being copied */
++    struct key        *from, *to;  /* key of which the subkeys are being copied, and its copy */
++};
++
++#define COPY_BLOCK_SIZE 0x100000
++#define SAVE_STACK_SIZE 0x800000  /* as the main thread has; keys can be nested deeply */
++#define MAX_COPIES 5  /* then it is made in one go, or a program that always changes keys could prevent the save */
++
++static struct registry_copy registry_copy;
++static unsigned int key_changes;        /* count of all changes */
++static unsigned int copy_key_changes;   /* its value when the copy began */
++static int copy_count;                  /* copies that were begun for this save */
++
++static pthread_t save_thread;
++static int save_thread_running;         /* there is a thread to join */
++static int save_thread_done;            /* set by the thread at its end; atomic */
++static unsigned int save_thread_failed; /* mask of the branches that it could not save, valid once it is joined */
++
+ unsigned int supported_machines_count = 0;
+ unsigned short supported_machines[8];
+ unsigned short native_machine = 0;
+@@ -629,6 +675,7 @@
+         return 0;
+     }
+ 
++    key_changes++;
+     if (parent_key->last_subkey + 1 == parent_key->nb_subkeys)
+     {
+         /* need to grow the array */
+@@ -662,6 +709,7 @@
+         return;
+     }
+ 
++    key_changes++;
+     for (i = 0; i <= parent->last_subkey; i++) if (parent->subkeys[i] == key) break;
+     assert( i <= parent->last_subkey );
+     for ( ; i < parent->last_subkey; i++) parent->subkeys[i] = parent->subkeys[i + 1];
+@@ -723,6 +771,7 @@
+ /* mark a key and all its parents as dirty (modified) */
+ static void make_dirty( struct key *key )
+ {
++    key_changes++;
+     while (key)
+     {
+         if (key->flags & (KEY_DIRTY|KEY_VOLATILE)) return;  /* nothing to do */
+@@ -1664,6 +1713,7 @@
+     timeout_t modif = current_time;
+     char *p;
+ 
++    key_changes++;
+     info.filename = filename;
+     info.file   = f;
+     info.len    = 4;
+@@ -1945,7 +1995,7 @@
+     release_object( hkcu );
+ 
+     /* start the periodic save timer */
+-    set_periodic_save_timer();
++    set_periodic_save_timer( save_period );
+ 
+     /* create windows directories */
+ 
+@@ -2012,8 +2062,9 @@
+     }
+ }
+ 
+-/* save a registry branch to a file */
+-static int save_branch( struct key *key, const char *filename )
++/* save a registry branch to a file in the config dir; the thread uses it too, so it must not change directories
++ * or look at variables of the main thread */
++static int save_branch( struct key *key, const char *filename, int debug )
+ {
+     struct stat st;
+     char tmp[32];
+@@ -2022,18 +2073,19 @@
+ 
+     if (!(key->flags & KEY_DIRTY))
+     {
+-        if (debug_level > 1) dump_operation( key, NULL, "Not saving clean" );
++        if (debug > 1) dump_operation( key, NULL, "Not saving clean" );
+         return 1;
+     }
+     tmp[0] = 0;
+ 
+     /* test the file type */
+ 
+-    if ((fd = open( filename, O_WRONLY )) != -1)
++    if ((fd = openat( config_dir_fd, filename, O_WRONLY )) != -1)
+     {
+         /* if file is not a regular file or has multiple links or is accessed
+          * via symbolic links, write directly into it; otherwise use a temp file */
+-        if (!lstat( filename, &st ) && (!S_ISREG(st.st_mode) || st.st_nlink > 1))
++        if (!fstatat( config_dir_fd, filename, &st, AT_SYMLINK_NOFOLLOW ) &&
++            (!S_ISREG(st.st_mode) || st.st_nlink > 1))
+         {
+             ftruncate( fd, 0 );
+             goto save;
+@@ -2046,7 +2098,7 @@
+     for (;;)
+     {
+         snprintf( tmp, sizeof(tmp), "reg%lx%04x.tmp", (long) getpid(), count++ );
+-        if ((fd = open( tmp, O_CREAT | O_EXCL | O_WRONLY, 0666 )) != -1) break;
++        if ((fd = openat( config_dir_fd, tmp, O_CREAT | O_EXCL | O_WRONLY, 0666 )) != -1) break;
+         if (errno != EEXIST) goto done;
+         close( fd );
+     }
+@@ -2056,25 +2108,26 @@
+  save:
+     if (!(f = fdopen( fd, "w" )))
+     {
+-        if (tmp[0]) unlink( tmp );
++        if (tmp[0]) unlinkat( config_dir_fd, tmp, 0 );
+         close( fd );
+         goto done;
+     }
+ 
+-    if (debug_level > 1)
++    if (debug > 1)
+     {
+         fprintf( stderr, "%s: ", filename );
+         dump_operation( key, NULL, "saving" );
+     }
+ 
+     save_all_subkeys( key, f );
+-    ret = !fclose(f);
++    ret = !ferror( f );  /* fclose() only tells whether the end was written */
++    if (fclose( f )) ret = 0;
+ 
+     if (tmp[0])
+     {
+         /* if successfully written, rename to final name */
+-        if (ret) ret = !rename( tmp, filename );
+-        if (!ret) unlink( tmp );
++        if (ret) ret = !renameat( config_dir_fd, tmp, config_dir_fd, filename );
++        if (!ret) unlinkat( config_dir_fd, tmp, 0 );
+     }
+ 
+ done:
+@@ -2082,24 +2135,219 @@
+     return ret;
+ }
+ 
++static void *copy_alloc( size_t size )
++{
++    struct copy_block *block = registry_copy.blocks;
++
++    size = (size + 7) & ~(size_t)7;
++    if (!block || block->size - block->used < size)
++    {
++        size_t block_size = max( size, COPY_BLOCK_SIZE );
++
++        if (!(block = malloc( offsetof( struct copy_block, data[block_size] ))))
++        {
++            registry_copy.no_memory = 1;
++            return NULL;
++        }
++        block->next = registry_copy.blocks;
++        block->size = block_size;
++        block->used = 0;
++        registry_copy.blocks = block;
++    }
++    block->used += size;
++    return block->data + block->used - size;
++}
++
++static void *copy_data( const void *data, size_t size )
++{
++    void *copy;
++
++    if (!data || !(copy = copy_alloc( size ))) return NULL;
++    return memcpy( copy, data, size );
++}
++
++/* copy a key without its subkeys, for which there is only room */
++static struct key *copy_key( const struct key *key, struct key *parent )
++{
++    const struct object_name *name = key->obj.name;
++    struct key *copy = copy_data( key, sizeof(*key) );
++    int i;
++
++    if (!copy) return NULL;
++    copy->last_subkey = -1;
++    if (key->flags & KEY_VOLATILE) return copy;  /* it only counts as a subkey */
++
++    if (!(copy->obj.name = copy_data( name, offsetof( struct object_name, name[name->len / sizeof(WCHAR)] ))))
++        return NULL;
++    copy->obj.name->parent = parent ? &parent->obj : NULL;
++    copy->class   = copy_data( key->class, key->classlen );
++    copy->subkeys = copy_alloc( (key->last_subkey + 1) * sizeof(*copy->subkeys) );
++    copy->values  = copy_data( key->values, (key->last_value + 1) * sizeof(*copy->values) );
++    for (i = 0; copy->values && i <= copy->last_value; i++)
++    {
++        copy->values[i].name = copy_data( key->values[i].name, key->values[i].namelen );
++        copy->values[i].data = copy_data( key->values[i].data, key->values[i].len );
++    }
++    return copy;
++}
++
++/* copy a key and those above it, which are part of its path */
++static struct key *copy_path( const struct key *key )
++{
++    return key ? copy_key( key, copy_path( get_parent( key ))) : NULL;
++}
++
++static void free_registry_copy(void)
++{
++    struct copy_block *block;
++
++    while ((block = registry_copy.blocks))
++    {
++        registry_copy.blocks = block->next;
++        free( block );
++    }
++}
++
++/* go on copying the dirty branches, until the time limit if there is one; returns 1 at the end or without memory */
++static int copy_branches( timeout_t limit )
++{
++    struct registry_copy *copy = &registry_copy;
++    timeout_t end = monotonic_counter() + limit;
++    unsigned int count = 0;
++
++    for ( ; copy->branch < save_branch_count; copy->branch++, copy->from = NULL)
++    {
++        struct key *branch = save_branch_info[copy->branch].key;
++
++        if (!(branch->flags & KEY_DIRTY)) continue;
++        if (!copy->from)
++        {
++            copy->from = branch;
++            copy->to = copy->keys[copy->branch] = copy_path( branch );
++        }
++        while (!copy->no_memory)
++        {
++            if (copy->to->last_subkey < copy->from->last_subkey)
++            {
++                struct key *key = copy->from->subkeys[copy->to->last_subkey + 1];
++                struct key *key_copy = copy_key( key, copy->to );
++
++                copy->to->subkeys[++copy->to->last_subkey] = key_copy;
++                if (!(key->flags & KEY_VOLATILE))
++                {
++                    copy->from = key;
++                    copy->to = key_copy;
++                }
++            }
++            else if (copy->from == branch) break;
++            else
++            {
++                copy->from = get_parent( copy->from );
++                copy->to = get_parent( copy->to );
++            }
++            if (limit && !(++count % 16) && monotonic_counter() >= end) return 0;
++        }
++        if (copy->no_memory) return 1;
++    }
++    return 1;
++}
++
++static void *save_thread_proc( void *arg )
++{
++    int i;
++
++    for (i = 0; i < save_branch_count; i++)
++        if (registry_copy.keys[i] && !save_branch( registry_copy.keys[i], save_branch_info[i].filename, registry_copy.debug ))
++            save_thread_failed |= 1u << i;
++    free_registry_copy();
++    __atomic_store_n( &save_thread_done, 1, __ATOMIC_RELEASE );
++    return NULL;
++}
++
++/* save the copy on a thread; returns 0 if there can't be one */
++static int start_save_thread(void)
++{
++    sigset_t signals, previous;
++    pthread_attr_t attr;
++    int i;
++
++    save_thread_done = save_thread_failed = 0;
++    registry_copy.debug = debug_level;
++    pthread_attr_init( &attr );
++    pthread_attr_setstacksize( &attr, SAVE_STACK_SIZE );
++    sigfillset( &signals );  /* signals are for the main thread */
++    pthread_sigmask( SIG_BLOCK, &signals, &previous );
++    save_thread_running = !pthread_create( &save_thread, &attr, save_thread_proc, NULL );
++    pthread_sigmask( SIG_SETMASK, &previous, NULL );
++    pthread_attr_destroy( &attr );
++    if (!save_thread_running) return 0;
++
++    for (i = 0; i < save_branch_count; i++) make_clean( save_branch_info[i].key );
++    return 1;
++}
++
++/* wait for the end of the thread and take its result */
++static void end_save_thread(void)
++{
++    int i;
++
++    if (!save_thread_running) return;
++    pthread_join( save_thread, NULL );
++    save_thread_running = 0;
++    for (i = 0; i < save_branch_count; i++)
++        if (save_thread_failed & (1u << i)) make_dirty( save_branch_info[i].key );
++}
++
+ /* periodic saving of the registry */
+ static void periodic_save( void *arg )
+ {
+     int i;
+ 
+-    if (fchdir( config_dir_fd ) == -1) return;
+     save_timeout_user = NULL;
+-    for (i = 0; i < save_branch_count; i++)
+-        save_branch( save_branch_info[i].key, save_branch_info[i].filename );
+-    if (fchdir( server_dir_fd ) == -1) fatal_error( "chdir to server dir: %s\n", strerror( errno ));
+-    set_periodic_save_timer();
++
++    if (save_thread_running)
++    {
++        if (!__atomic_load_n( &save_thread_done, __ATOMIC_ACQUIRE ))  /* a slow disk */
++        {
++            set_periodic_save_timer( save_period );
++            return;
++        }
++        end_save_thread();
++    }
++
++    if (!registry_copy.blocks)
++    {
++        memset( &registry_copy, 0, sizeof(registry_copy) );
++        copy_key_changes = key_changes;
++        copy_count++;
++    }
++    else if (copy_key_changes != key_changes)
++    {
++        free_registry_copy();
++        set_periodic_save_timer( copy_retry );
++        return;
++    }
++
++    if (!copy_branches( copy_count < MAX_COPIES ? copy_limit : 0 ))
++    {
++        set_periodic_save_timer( copy_pause );
++        return;
++    }
++    copy_count = 0;
++    if (registry_copy.no_memory || (registry_copy.blocks && !start_save_thread()))
++    {
++        free_registry_copy();
++        for (i = 0; i < save_branch_count; i++)
++            save_branch( save_branch_info[i].key, save_branch_info[i].filename, debug_level );
++    }
++    set_periodic_save_timer( save_period );
+ }
+ 
+ /* start the periodic save timer */
+-static void set_periodic_save_timer(void)
++static void set_periodic_save_timer( timeout_t delay )
+ {
+     if (save_timeout_user) remove_timeout_user( save_timeout_user );
+-    save_timeout_user = add_timeout_user( save_period, periodic_save, NULL );
++    save_timeout_user = add_timeout_user( delay, periodic_save, NULL );
+ }
+ 
+ /* save the modified registry branches to disk */
+@@ -2107,17 +2355,16 @@
+ {
+     int i;
+ 
+-    if (fchdir( config_dir_fd ) == -1) return;
++    end_save_thread();
+     for (i = 0; i < save_branch_count; i++)
+     {
+-        if (!save_branch( save_branch_info[i].key, save_branch_info[i].filename ))
++        if (!save_branch( save_branch_info[i].key, save_branch_info[i].filename, debug_level ))
+         {
+             fprintf( stderr, "wineserver: could not save registry branch to %s",
+                      save_branch_info[i].filename );
+             perror( " " );
+         }
+     }
+-    if (fchdir( server_dir_fd ) == -1) fatal_error( "chdir to server dir: %s\n", strerror( errno ));
+ }
+ 
+ 

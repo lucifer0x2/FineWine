@@ -1,0 +1,147 @@
+Core: replace a full code buffer only once (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+All threads share one buffer for translated code. Whoever finds it full replaces it by
+an empty one. If two threads found it full at the same time, the second one replaced
+the new buffer of the first again, and 128 MB were allocated for nothing. What the
+first had just translated was lost. Now a thread replaces the buffer that it found
+full, and if that is no longer the newest one it goes on with the newest.
+
+Which one is the newest was a plain shared_ptr. A thread that starts reads it without
+a lock, while another one could be replacing it. It gets a lock of its own.
+
+The line of FEX_LOGCODEBUFFERS=1 (0026) moves with it: one line is one replacement,
+and two with the same numbers cannot come any more.
+
+Test: tests/runtime/code-buffer-full.c, 480,000 functions on 8 threads, M3 Pro. Before
+364 to 376 replacements, half of them (183 to 203) of a new buffer. After 168 and none.
+
+diff --git a/FEXCore/Source/Interface/Core/CPUBackend.cpp b/FEXCore/Source/Interface/Core/CPUBackend.cpp
+index ac39051..fb5fa05 100644
+--- a/FEXCore/Source/Interface/Core/CPUBackend.cpp
++++ b/FEXCore/Source/Interface/Core/CPUBackend.cpp
+@@ -312,7 +312,7 @@ namespace CPU {
+     auto PrevCodeBuffer = CurrentCodeBuffer;
+ 
+     // Resize the code buffer and reallocate our code size
+-    CurrentCodeBuffer = SharedCodeBuffers.StartLargerCodeBuffer();
++    CurrentCodeBuffer = SharedCodeBuffers.ReplaceFullCodeBuffer(*PrevCodeBuffer);
+ 
+     RegisterForSignalHandler(std::move(PrevCodeBuffer));
+     return CurrentCodeBuffer.get();
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index a9027b4..a8bcbc0 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -34,7 +34,6 @@ $end_info$
+ #include <FEXCore/Utils/TypeDefines.h>
+ #include <FEXCore/HLE/SyscallHandler.h>
+ 
+-#include <chrono>
+ #include <cstdio>
+ #include <cstring>
+ #include <optional>
+@@ -684,14 +683,6 @@ void Arm64JITCore::ClearCache() {
+   auto PrevCodeBuffer = CurrentCodeBuffer;
+   auto lk = PrevCodeBuffer->LookupCache->AcquireWriteLock();
+ 
+-  FEX_CONFIG_OPT(LogCodeBuffers, LOGCODEBUFFERS);
+-  if (LogCodeBuffers()) {
+-    const std::chrono::duration<double> Time = std::chrono::system_clock::now().time_since_epoch();
+-    LogMan::Msg::IFmt("Code buffer replaced: time {:.3f}, {} of {} KB used, {} blocks", Time.count(),
+-                      PrevCodeBuffer->AllocatedSpaceUsed() / 1024, PrevCodeBuffer->TotalAllocationSize() / 1024,
+-                      PrevCodeBuffer->LookupCache->BlockList.size());
+-  }
+-
+   auto CodeBuffer = AcquireNewSharedCodeBuffer();
+   ThreadState->LookupCache->ChangeGuestToHostMapping(*PrevCodeBuffer, *CodeBuffer->LookupCache, lk);
+ }
+diff --git a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
+index eee5023..bc58e39 100644
+--- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
++++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.cpp
+@@ -7,6 +7,8 @@
+ #include <FEXCore/Utils/LogManager.h>
+ #include <FEXCore/Utils/MathUtils.h>
+ 
++#include <chrono>
++
+ #ifndef _WIN32
+ #include <FEXCore/Utils/PrctlUtils.h>
+ #endif
+@@ -89,24 +91,32 @@ fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::AllocateNew(size_t Size)
+ }
+ 
+ fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::GetLatest() {
++  std::scoped_lock Lock {LatestLock};
+   if (!Latest) {
+     AllocateNew(INITIAL_CODE_SIZE);
+   }
+   return Latest;
+ }
+ 
+-fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::StartLargerCodeBuffer() {
+-  if (!Latest) {
+-    // Allocate initial CodeBuffer and return it
+-    return GetLatest();
++fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::ReplaceFullCodeBuffer(const CodeBuffer& Full) {
++  std::scoped_lock Lock {LatestLock};
++  if (Latest.get() != &Full) {
++    // FineWine: another thread has found it full as well and was first. Its buffer already has new code.
++    return Latest;
++  }
++
++  FEX_CONFIG_OPT(LogCodeBuffers, LOGCODEBUFFERS);
++  if (LogCodeBuffers()) {
++    const std::chrono::duration<double> Time = std::chrono::system_clock::now().time_since_epoch();
++    LogMan::Msg::IFmt("Code buffer replaced: time {:.3f}, {} of {} KB used, {} blocks", Time.count(), Full.AllocatedSpaceUsed() / 1024,
++                      Full.TotalAllocationSize() / 1024, Full.LookupCache->BlockList.size());
+   }
+ 
+-  auto NewCodeBufferSize = GetLatest()->TotalAllocationSize();
+-  NewCodeBufferSize = std::min<size_t>(NewCodeBufferSize * 2, MAX_CODE_SIZE);
+-  return AllocateNew(NewCodeBufferSize);
++  return AllocateNew(std::min<size_t>(Full.TotalAllocationSize() * 2, MAX_CODE_SIZE));
+ }
+ 
+ fextl::shared_ptr<CodeBuffer> SharedCodeBufferManager::StartMaximalCodeBuffer() {
++  std::scoped_lock Lock {LatestLock};
+   return AllocateNew(MAX_CODE_SIZE);
+ }
+ } // namespace FEXCore::CPU
+diff --git a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
+index be7de21..949c3d3 100644
+--- a/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
++++ b/FEXCore/Source/Interface/Core/SharedCodeBufferManager.h
+@@ -14,6 +14,7 @@ $end_info$
+ 
+ #include <cstddef>
+ #include <cstdint>
++#include <mutex>
+ 
+ namespace FEXCore {
+ struct GuestToHostMap;
+@@ -120,7 +121,9 @@ public:
+ 
+   // Allocate a new CodeBuffer with geometric growth up to an internal maximum.
+   // Subsequent calls to GetLatest will point to the returned buffer.
+-  fextl::shared_ptr<CodeBuffer> StartLargerCodeBuffer();
++  // FineWine: only if Full is still the latest one, or the new buffer of another thread that found it full would be lost.
++  // The caller holds the write lock of Full's LookupCache.
++  fextl::shared_ptr<CodeBuffer> ReplaceFullCodeBuffer(const CodeBuffer& Full);
+ 
+   // Allocate a new CodeBuffer with maximum internal size.
+   // Subsequent calls to GetLatest will point to the returned buffer.
+@@ -129,8 +132,11 @@ public:
+   virtual void OnCodeBufferAllocated(const std::shared_ptr<CodeBuffer>&) {};
+ 
+ private:
++  // FineWine: threads that start read Latest while others replace it. Taken after the lock of a LookupCache.
++  std::mutex LatestLock;
+   fextl::shared_ptr<CodeBuffer> Latest;
+ 
++  // LatestLock must be held.
+   fextl::shared_ptr<CodeBuffer> AllocateNew(size_t Size);
+ 
+   bool NameJITBuffers {true};

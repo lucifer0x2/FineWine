@@ -49,9 +49,9 @@ directory. Details and authorship: [Licence and provenance](#licence-and-provena
 | `x64/stage2-dwproton` | 41 (`misc` 4, `em-backports` 17, `ace-core` 20) | same | same | Patcher, x64 |
 | `x64/moltenvk` | 7 + 1 SPIRV-Cross | MoltenVK v1.4.2 | `scripts/build-moltenvk.sh` | Patcher (x64 and ARM payloads) and FineWine |
 | `ARM` | 17 (`stage1-macos` 7, `stage2-dwproton/ace-core` 6, `misc` 4) + `winemac-shim/fwalpha.m` | Wine 11.21 | `scripts/build-wine-arm.sh apply` | Patcher, ARM; also the base of FineWine's runtime |
-| `runtime` | 160 | Wine 12.0-rc1, after `ARM` | `scripts/build-finewine-runtime.sh apply` | FineWine |
-| `fex` | 23 | FEX-2612 | `scripts/build-fex.sh` | FineWine |
-| `dxmt` | 21 + meson cross file | DXMT (`DXMT_COMMIT`) | `scripts/build-dxmt.sh` | FineWine |
+| `runtime` | 172 | Wine 12.0-rc1, after `ARM` | `scripts/build-finewine-runtime.sh apply` | FineWine |
+| `fex` | 49 | FEX-2612 | `scripts/build-fex.sh` | FineWine |
+| `dxmt` | 22 + meson cross file | DXMT (`DXMT_COMMIT`) | `scripts/build-dxmt.sh` | FineWine |
 | `dxvk` | 3 | DXVK 1.10.3 from CrossOver's source archive | `scripts/build-dxvk.sh` | FineWine |
 | `gldirect` | 1 | GLDirect (`GLDIRECT_COMMIT`) | `scripts/build-gldirect.sh` | FineWine |
 | `mtld3d` | 3 | mtld3d v0.18.0 | `scripts/build-mtld3d.sh build` | FineWine |
@@ -527,6 +527,15 @@ Doc numbers below refer to [`docs/project-information/`](../docs/project-informa
 | `0164` | msi: set UPGRADINGPRODUCTCODE when removing an older product | FineWine |
 | `0165` | end the Visual C++ redistributable with 0 when a newer runtime is installed (`FINEWINE_VCREDIST_STRICT=1` keeps 1638) | FineWine |
 | `0166` | ole32: `RevokeDragDrop` refuses another process's window instead of releasing its pointer (Tauri/WebView2 launchers crashed) | FineWine |
+| `0167` | end timed waits on time, not up to 28 ms late (`deadline.c`) | FineWine |
+| `0168` | server: a critical timer for the next timeout | FineWine |
+| `0169` | server: below-normal threads get the timers of normal threads | FineWine |
+| `0170` | server: write the registry on a thread, from a copy (the server answered nobody for 50 ms every 30 s) | FineWine |
+| `0171` | server: keep Mach ports that arrive for a thread of another process (programs started at once hung the prefix) | FineWine |
+| `0172` | ntdll: a killed thread skips the destructors of its thread data (crash report when a program ended while it drew) | FineWine |
+| `0173` | server: save changes below keys that were created by their full path or loaded, and keys that only have volatile subkeys; a load that fails leaves no key | FineWine |
+| `0174` | server: end calls that a killed thread was executing for another process (`VirtualProtectEx` never returned) | FineWine |
+| `0175` | server: a longer queue for the ports of new processes (many programs started at once on a busy Mac hung the prefix) | FineWine |
 
 Not in the folder: `0089` (never used), `0104` and `0125` (dropped, upstream in Wine 12).
 
@@ -1334,6 +1343,41 @@ input-method ones:
   as Windows does, instead of releasing that process's `IDropTarget` pointer. Tauri/wry apps
   with WebView2 revoke every child window, Chromium's cross-process ones included; Hawakening
   Launcher crashed in `IDropTarget_Release`. Test: `tests/runtime/revoke-foreign-drop.c`.
+- `0167-ntdll-end-timed-waits-on-time.patch`: macOS ends a sleep of 7 ms 1.8 ms late, other waits 0.9 ms,
+  and twice that when nobody has used keyboard or mouse for some minutes (`machdep.user_idle_level`).
+  A wait is cut in two, so that the last part is too short to be delayed. Only the clock ends a wait.
+  Used by `NtDelayExecution`, `NtWaitForAlertByThreadId` and MSync. Tests: `tests/runtime/timed-waits.c`
+  and `tests/perf/run.sh RUNTIME waits`.
+- `0168-server-critical-timer-for-the-next-timeout.patch`: the same for waitable timers, which live in the
+  server: a kqueue timer with `NOTE_CRITICAL`, 50 us early. The main loop still decides by the clock.
+- `0169-server-below-normal-threads-get-normal-timers.patch`: `Sleep(7)` on a below-normal thread ended up
+  to 28 ms late. Lowest and idle threads stay as they were.
+- `0170-server-save-a-copy-of-the-registry-on-a-thread.patch`: the main thread copies the changed branches in
+  parts of 0.2 ms, 1 ms apart, and a thread writes the copy. A change of any key in between starts the copy
+  again, so a file always holds one moment. The old file stays if any write fails. Waits for a server timer
+  ended up to 46 ms late at every save, now as with no save at all. Test: `tests/runtime/registry-save.c`.
+- `0171-server-keep-mach-ports-that-arrive-for-another-process.patch`: all processes send their Mach ports to
+  one port of the server. It dropped those of a second new process while it looked for the first one's, and
+  later waited for them for ever: four programs started at once hung in 7 of 18 tries, 0 of 28 after.
+  Test: `tests/runtime/start-together.c`.
+- `0172-ntdll-a-killed-thread-skips-the-destructors-of-its-thread-data.patch`: a killed thread left with
+  `pthread_exit`, whose autorelease pool released an open Metal encoder, and Metal aborted the process. A
+  program that ended while it drew lost its last work in 18 to 56% of the tries, 0 of 1250 after. Such a
+  thread now leaves by the kernel call `__bsdthread_terminate`. Tests: `tests/runtime/exit-while-drawing.c`
+  and `tests/runtime/killed-threads.c`.
+- `0173-server-save-every-change-of-the-registry.patch`: a new key is marked as modified from the start, and a
+  change below it did not mark the keys above it. If nothing else changed, the branch was not saved. A load
+  of a file that is no hive failed, but its empty key stayed and was saved; now it is taken away again. Test:
+  `tests/runtime/registry-paths.c`.
+- `0174-server-answer-calls-that-a-killed-thread-was-executing.patch`: the server ended the calls in the queue
+  of a killed thread, but not one that it had begun. A begun call may have been done, only its result is lost,
+  so the caller gets `STATUS_THREAD_IS_TERMINATING` (`ERROR_ACCESS_DENIED`) and does not repeat it; queries and flushes
+  are repeated. Test: `tests/runtime/apc-target-ends.c`.
+- `0175-server-the-queue-for-new-processes-does-not-fill-up.patch`: a new process sends two messages to one port
+  of the server, which reads it only when a process asks after both. The queue took 5: five processes between
+  their two messages waited for good, and so did the prefix. Seen without help in 4 of 92 runs under load,
+  and in every run with a pause of 20 ms between the messages, never after. Now it takes 1024, the most
+  an ordinary user may set. Test: `tests/runtime/start-together.c`.
 
 Dropped in the move to Wine 12.0-rc1 because upstream has them (doc 54): `0104` (msi: x64 custom
 actions in an x64/ARM64EC custom action server on ARM64; upstream a1e2ee08) and `0125` (win32u:
@@ -1378,6 +1422,32 @@ in both precision modes.
 | `0021` | check private executable mappings on an interval miss |
 | `0022` | avoid repeated faults checking writable x64 code on mixed host pages |
 | `0023` | specialize repeated x64 scalar and vector reads on mixed host pages |
+| `0024` | find the last code block without walking the whole list, so large generated code translates in linear time |
+| `0025` | follow branches in generated code only until a block has 64 instructions (`FEX_GENERATEDMAXINST`) |
+| `0026` | log each replaced code buffer (`FEX_LOGCODEBUFFERS=1`) |
+| `0027` | a file read into memory without code takes no lock |
+| `0028` | start with the largest code buffer |
+| `0029` | hold a lock on the thread list when generated code drops translations |
+| `0030` | do not suspend a thread that holds a lock of the emulator |
+| `0031` | ARM64EC: leave threads of other processes alone in `ThreadTerm` |
+| `0032` | WOW64: a fault in the decoder waits for no lock |
+| `0033` | take over the current protection when another process has changed it, also without a size |
+| `0034` | WOW64: do not suspend a thread that holds work items |
+| `0035` | no thread is ended with a lock of the emulator when the process ends |
+| `0036` | replace a full code buffer only once |
+| `0037` | ARM64EC: write the FPCR only when a bit has to change |
+| `0038` | scalar SSE without an insert where the upper part is known to be zero |
+| `0039` | `SHUFPS` of a register and its copy has one source |
+| `0040` | returns and indirect branches run straight through |
+| `0041` | handle a suspend request behind the blocks |
+| `0042` | link an exit only to a translation that is still valid |
+| `0043` | links to translations that are out of reach of a branch |
+| `0044` | a translation can start over from every place |
+| `0045` | the guard behind the compile buffer is a page of the host |
+| `0046` | a dropped translation leaves the return stack of every thread |
+| `0047` | `LOOP` counts once when its thread is suspended |
+| `0048` | a suspended thread keeps its place in the return stack |
+| `0049` | a code buffer of 256 MB |
 
 - `0001-arm64ec-read-the-teb-from-thread-specific-data-on-macos.patch` replaces FEX's ten reads
   of the TEB through x18 with the thread-specific data lookup the runtime uses.
@@ -1491,6 +1561,72 @@ in both precision modes.
   identifies an instruction, not a permission. Older components keep using signal emulation.
   `tests/runtime/code-remap.c` covers unaligned scalar and vector loads, live flags, loops,
   returning to ordinary memory, suspending a reader, changing permissions and reusing large allocations.
+- `0024`: each check of code in writable memory (`0020`) puts a block at the end of the list, and
+  finding that end took a walk through all of them. A function of 8002 instructions: 113.5 ms before,
+  7.8 ms after. Test: `tests/runtime/code-large.c`.
+- `0025`: compiled regular expressions are long functions that most texts leave after a few
+  instructions. The first run of one with 8002 instructions, left at once: 4.5 ms before, 0.07 ms
+  after. All of it run: 7.5 and 9.1 ms. Same test.
+- `0026`: off by default. Test: `tests/perf/run.sh RUNTIME fill`.
+- `0027`: 3000 first calls while a thread translates and another reads a file: 355 to 392 ms before,
+  69 to 76 ms after (M3 Pro). Test: `tests/runtime/code-read.c`, also with `FEX_SMCCHECKS=none`.
+- `0028`: avoids three early losses of all translations. Costs 240 MB in a process that reads all its own
+  memory (`tests/runtime/scan-memory.c`; computed, 112 MB before `0049`), nothing in others.
+- `0029`: programs that change their own code could hang while threads started or ended. The list has a
+  lock of its own, because a suspended 32-bit thread can hold the one for thread creation. Test:
+  `tests/runtime/code-rewrite-churn.c`, case `churn`.
+- `0030`: Wine suspended 32-bit threads inside VirtualAlloc and VirtualProtect, and all threads while they
+  started, although they held FEX's locks. Every other thread then waited for good. They are now marked
+  as inside the emulator for that time and suspend themselves afterwards. Memory calls of another process
+  are handled in one piece, not with the lock kept between two work items, and the exit of a program no
+  longer waits for its threads with the lock held. Same test, cases `suspend`, `begin` and `terminate`,
+  and `tests/runtime/code-cross-process.c`.
+- `0031`: an x64 program that called `TerminateThread` on a thread of another process crashed. Test:
+  `tests/runtime/code-cross-process.c`.
+- `0032`: a 32-bit program hung for good if one thread took a page of code away while another translated
+  it. x64 has had this since `0018`. Test: `tests/runtime/code-take-away.c`.
+- `0033`: a change of protection by another process, taken in late, replaced a newer one of the program
+  itself. Writable code then counted as read-only, and old code ran from there on. When another process
+  decommitted a whole allocation, the notice had no size and was ignored, so calls of code that was gone
+  ran it in 400 of 400 tries instead of failing. Test: `tests/runtime/code-late-notice.c`, cases `protect`
+  and `decommit`.
+- `0034`: a 32-bit thread suspended between two such notices kept the rest to itself. Same test, case
+  `suspend`.
+- `0035`: at the end of a process a thread that was starting or ending could be ended with a lock of FEX,
+  and the exit code of the program then waited for good. Found by reading, not reproduced. Stress test:
+  `tests/runtime/exit-while-starting.c`.
+- `0036`: threads that found the code buffer full at the same time each replaced it. Half as many
+  replacements with 8 threads, and one line of `FEX_LOGCODEBUFFERS=1` is one replacement. The pointer to
+  the newest buffer has a lock. Test: `tests/runtime/code-buffer-full.sh`.
+- `0037`: a write of the same FPCR value takes 2.7 ns on an M3 Pro, a read 0.3 ns. Each call from x64 code
+  into Windows and Direct3D made such a write, and each return. Test: `tests/runtime/threads.c`, also with
+  `FEX_HOSTFEATURES=enableafp`.
+- `0038`: without FEAT_AFP every scalar result was inserted into the old register. A pass over all blocks
+  finds the operations whose register is zero above the scalar and leaves the insert out. Every register
+  holds the same bits as before. With `0037` to `0041` scalar matrix, skinning and culling loops take 24
+  to 40% less time. Test: `tests/runtime/sse-scalar.c`.
+- `0039`: `MOVAPS b, a; SHUFPS b, a, imm` is how compilers write a shuffle of one vector. One or two
+  instructions, before three to five. Test: `tests/runtime/sse-shuffle.c`.
+- `0040`, `0041`: the code for a missed return, a missed branch and a suspend request stands behind the
+  blocks. A return does without the suspend check, because the call before it has one. Tests:
+  `tests/runtime/returns.c`, `suspend-spin.c` and `code-rewrite-churn.c`, case `suspend`.
+- `0042`: threads that changed their own code on a shared 16K page could run old code for good, because an
+  exit was linked to a translation that had just been dropped. Test: `tests/runtime/code-far-links.c`.
+- `0043`: a far link goes through the jump thunk, which never changes: ARM allows only a few instructions to
+  be replaced while other threads run them, so linking changes nothing but the B or BL at the call site.
+  Needed for `0049`. Test: `tests/runtime/code-far-links.c`, with the arguments `160 need-far`.
+- `0044`, `0045`: a translation that outgrew its first buffer ended the program in place of starting over.
+  The 4 KB guard behind the buffer was part of a writable 16K page, and a jump back from the last part of
+  a translation read a stack slot that the compiler had reused. Test: `tests/runtime/code-outgrow.c`.
+- `0046`: a thread that got into a function through another thread's link returned into its old translation
+  after the function had changed. A change of code now costs time for every thread that has run since the last
+  one, most in 32-bit programs. Test: `tests/runtime/code-stale-return.c`.
+- `0047`: a thread suspended in a loop made with `LOOP` counted one round twice each time. Test:
+  `tests/runtime/loop-suspend.c`.
+- `0048`: only the speed of returns after a suspension. Test: `tests/runtime/suspend-spin.c`.
+- `0049`: Identity V filled 128 MB while it loaded and lost all translations once. It has 172 MB at its title
+  screen. The size alone, so that it can be taken back alone. Memory is used as code is written, except in a
+  program that reads all its own memory (`0028`). Test: `tests/runtime/code-buffer-full.sh`.
 
 ## `dxmt/` — Direct3D 10 and 11 on Metal
 
@@ -1521,6 +1657,7 @@ order (two patches share the number `0009`). The DLLs are built for ARM64EC with
 | `0019` | the shared overlay header has the pipeline counters | FineWine |
 | `0020` | count Metal views per window (white screen on swap chain recreation) | contributed (pull request 144, issue 82) |
 | `0021` | unified-memory VRAM budget without double-counting, reacting to macOS memory pressure | FineWine |
+| `0022` | a division in a pixel or compute shader may use the reciprocal | FineWine |
 
 - `0001-dxgi-hand-direct3d-12-swap-chains-to-wine-s-dxgi.patch` is the DXMT half of runtime
   patch 0007: DXMT's DXGI forwards swap chain creation for a Direct3D 12 command queue to
@@ -1627,6 +1764,14 @@ order (two patches share the number `0009`). The DLLs are built for ARM64EC with
   `DXMT_TEST_MEMORY_PRESSURE=0|1|2`), and budget-change events get a non-zero cookie and fire on
   pressure transitions. `DXMT_UMA_BUDGET_MODE=stock` restores the old reporting. Tested by
   `tests/runtime/d3d11-vram-budget.c`.
+- `0022-airconv-a-division-in-a-pixel-or-compute-shader-may-use-the-reciprocal.patch`: Metal rounds
+  every division correctly unless the instruction may use a reciprocal, which takes 20 to 30
+  instructions more. Direct3D 11 allows x * (1 / y), `precise` or not. Unity's shader model 4.0
+  shaders do not ask for it. Colour-only pixel shaders and compute shaders now get it. Everything
+  before the rasterizer and pixel shaders that write depth divide exactly, because another pass may
+  compare their results for equality. Of 16.7 million quotients 71.6% stay the same, the largest
+  error is 1.74 ULP. Cached shaders are translated again once.
+  Test: `tests/runtime/d3d11-division.c`.
 - `build-arm64ec-finewine.txt` is the meson cross file `scripts/build-dxmt.sh` builds DXMT with.
   It is DXMT's own ARM64EC cross file plus one linker flag (see the comment in the file).
 

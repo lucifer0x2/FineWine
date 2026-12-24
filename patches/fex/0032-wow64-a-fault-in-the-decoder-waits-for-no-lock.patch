@@ -1,0 +1,102 @@
+WOW64: a fault in the decoder waits for no lock (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+0018 ended a deadlock for x64 programs and left the 32-bit front end as it was. The
+decoder reads guest code with the code invalidation lock held. If another thread has
+just made the page inaccessible, the read faults, and the 32-bit fault handler took
+the thread creation lock for every access violation. The thread that changed the
+protection holds that lock and waits for the code invalidation lock: both wait for
+good, and with them every thread that needs new code.
+
+The 32-bit front end now does the same as the x64 one. The decoder reads guest code
+through FEXReadGuestCode, and a fault there ends the block before the page. The
+program gets its own access violation if it really runs that code. Any other fault
+takes the thread creation lock only if its address is trapped code.
+
+Not changed, for both front ends: with FEX_DISKCACHE=1, which is off by default, the
+lookup of code outside of files still reads guest code without this protection.
+
+Test: tests/runtime/code-take-away.c, 32-bit, on an M3 Pro. Before 8 of 8 runs hung,
+after none of 5. x64 passed before and after.
+
+diff --git a/FEXCore/Source/Interface/Core/Frontend.cpp b/FEXCore/Source/Interface/Core/Frontend.cpp
+index 604d271..8d3e8d7 100644
+--- a/FEXCore/Source/Interface/Core/Frontend.cpp
++++ b/FEXCore/Source/Interface/Core/Frontend.cpp
+@@ -89,7 +89,7 @@ Decoder::Decoder(FEXCore::Core::InternalThreadState* Thread)
+   }
+ }
+ 
+-#ifdef _M_ARM64EC
++#ifdef _WIN32
+ // FineWine: guest code is read through this copy, so that a page the guest has just made
+ // inaccessible ends the instruction instead of faulting inside the decoder. The executable ranges
+ // the decoder checks are only brought up to date after a protection change has been made, so a
+@@ -98,7 +98,7 @@ Decoder::Decoder(FEXCore::Core::InternalThreadState* Thread)
+ // fault in the decoder used to be handled with the code invalidation lock held, and the handler
+ // waited for the thread creation lock, which the thread making the protection change held while it
+ // waited for the code invalidation lock: every thread stopped. The load below is the only one in
+-// the copy, and the fault handler (FEX::Windows, ARM64EC) moves a fault on it to the failure return.
++// the copy, and the fault handlers (FEX::Windows) move a fault on it to the failure return.
+ extern "C" __attribute__((naked, noinline)) bool FEXReadGuestCode(void* Dst, const void* Src, size_t Size) {
+   asm volatile(".globl FEXReadGuestCodeLoad\n"
+                ".globl FEXReadGuestCodeFailed\n"
+@@ -183,7 +183,7 @@ uint8_t Decoder::ReadByte() {
+ std::optional<uint8_t> Decoder::PeekByte(uint8_t Offset) {
+   uint64_t ByteAddress = reinterpret_cast<uint64_t>(InstStream.InstStream + InstructionSize + Offset);
+   if (CheckRangeExecutable(ByteAddress, 1) == 1) {
+-#ifdef _M_ARM64EC
++#ifdef _WIN32
+     uint8_t Byte;
+     if (!FEXReadGuestCode(&Byte, &InstStream.AdjustedInstStream[InstructionSize + Offset], 1)) {
+       return std::nullopt;
+@@ -205,7 +205,7 @@ std::pair<uint64_t, bool> Decoder::ReadData(uint8_t Size) {
+   LastFieldReadOffset = (uint8_t)InstructionSize;
+   LastFieldReadSize = Size;
+   auto ReadableSize = CheckRangeExecutable(Address, Size);
+-#ifdef _M_ARM64EC
++#ifdef _WIN32
+   if (ReadableSize == Size && !FEXReadGuestCode(&Res, &InstStream.AdjustedInstStream[InstructionSize], Size)) {
+     // FineWine: the page became inaccessible after the check (see FEXReadGuestCode).
+     ReadableSize = 0;
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index 2ee31d8..ca32647 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -219,6 +219,10 @@ struct FrontendThreadData {
+ 
+ class WowSyscallHandler;
+ 
++// FineWine: the one load in the decoder's guest code copy, and where a fault on it goes (Frontend.cpp).
++extern "C" char FEXReadGuestCodeLoad[];
++extern "C" char FEXReadGuestCodeFailed[];
++
+ namespace {
+ namespace BridgeInstrs {
+   // These directly jumped to by the guest to make system calls
+@@ -1027,6 +1031,13 @@ bool BTCpuResetToConsistentStateImpl(EXCEPTION_POINTERS* Ptrs) {
+   if (Exception->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
+     const auto FaultAddress = static_cast<uint64_t>(Exception->ExceptionInformation[1]);
+ 
++    // FineWine: guest code that has just been made inaccessible. The read fails and the decoder stops before that code.
++    // It holds the code invalidation lock, so nothing may be waited for here.
++    if (Context->Pc == reinterpret_cast<uint64_t>(&FEXReadGuestCodeLoad)) {
++      Context->Pc = reinterpret_cast<uint64_t>(&FEXReadGuestCodeFailed);
++      return true;
++    }
++
+     // FineWine: first, so that a marked part of the call-return stack is committed and not
+     // taken for an imbalance.
+     if (OvercommitTracker && OvercommitTracker->HandleAccessViolation(FaultAddress)) {
+@@ -1042,7 +1053,9 @@ bool BTCpuResetToConsistentStateImpl(EXCEPTION_POINTERS* Ptrs) {
+       return true;
+     }
+ 
+-    if (Thread) {
++    // FineWine: only a fault on trapped code needs the lock, as on ARM64EC. For any other one the thread may hold the code
++    // invalidation lock, and whoever holds this lock can be waiting for that one.
++    if (Thread && InvalidationTracker->IsRWXAddress(FaultAddress)) {
+       std::scoped_lock Lock(ThreadCreationMutex);
+       FEXCORE_PROFILE_INSTANT_INCREMENT(Thread, AccumulatedSMCCount, 1);
+       if (InvalidationTracker->HandleRWXAccessViolation(Thread, Context->Pc, FaultAddress)) {

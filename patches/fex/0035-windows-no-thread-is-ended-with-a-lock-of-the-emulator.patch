@@ -1,0 +1,285 @@
+Windows: no thread is ended with a lock of the emulator when the process ends (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+Before Wine ends the other threads of a process, FEX suspends them, so that none is
+ended while it holds the thread creation lock. It knows only threads that have
+started. One that is just starting waits for the lock, got it as soon as the last
+round gave it back, and was ended with it. The thread that is left still runs the
+exit code of the program and its libraries, and waited for the lock for good at its
+next VirtualAlloc or new code.
+
+The last round now does not give the lock back. The thread that ends the process has
+it from then on, and can still take it as before. Whoever waits for it is ended
+without it.
+
+A thread that ends had the same gap at the other end. It left the list first and was
+torn down after that, which takes the locks of the allocator and of the lookup
+tables. It now holds the thread creation lock until all of that is freed.
+
+The list of threads to wait for is now an array of 64 handles, and more threads than
+that take more rounds. It was a vector that each round could enlarge, although
+nothing may be allocated once threads are suspended: one of them could hold the
+allocator's lock.
+
+Found by reading, for both ends of a thread's life. tests/runtime/exit-while-starting.c
+runs the case, 480 processes that end while they start threads. It did not reproduce
+the hang without this patch, and it still fails now and then for a reason outside of
+FEX, which its header describes.
+
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index ce892c5..91a0832 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -912,16 +912,23 @@ NTSTATUS ProcessInit() {
+ static void SuspendAllThreads() {
+   // FineWine: each round takes the lock, so that no thread is created meanwhile, and gives it back before it waits.
+   FEX::Windows::ExitSuspender Suspender;
+-  do {
+-    std::scoped_lock Lock(ThreadCreationMutex);
+-    Suspender.Reserve(Threads.size());
++  while (true) {
++    std::unique_lock Lock(ThreadCreationMutex);
+     for (auto& [TID, Thread] : Threads) {
+       if (TID != GetCurrentThreadId()) {
+         auto FrontendData = GetFrontendThreadData(Thread);
+         Suspender.Suspend(*FrontendData->ThreadHandle, FrontendData->SuspendedForExit);
+       }
+     }
+-  } while (Suspender.Wait());
++    if (Suspender.Idle()) {
++      // The lock stays with this thread, the only one that goes on. One that is just starting is not in the list yet. It
++      // could take the lock now, and Wine would end it before it gives it back.
++      Lock.release();
++      return;
++    }
++    Lock.unlock();
++    Suspender.Wait();
++  }
+ }
+ 
+ void ProcessTerm(HANDLE Handle, BOOL After, NTSTATUS Status) {
+@@ -1503,21 +1510,21 @@ NTSTATUS ThreadTerm(HANDLE Thread, LONG ExitCode) {
+     return Err;
+   }
+ 
+-  {
+-    std::scoped_lock Lock(ThreadCreationMutex);
+-    auto it = Threads.find(ThreadTID);
+-    if (it == Threads.end()) {
+-      // Thread already terminated
+-      return STATUS_SUCCESS;
+-    }
++  // FineWine: held until all is freed, which takes locks too. SuspendAllThreads does not know the thread any more once it is
++  // out of the list.
++  std::scoped_lock Lock(ThreadCreationMutex);
++  auto it = Threads.find(ThreadTID);
++  if (it == Threads.end()) {
++    // Thread already terminated
++    return STATUS_SUCCESS;
++  }
+ 
+-    {
+-      std::scoped_lock ListLock(InvalidationTracker->ThreadListMutex);
+-      Threads.erase(it);
+-    }
+-    if (StatAllocHandler) {
+-      StatAllocHandler->DeallocateSlot(CPUArea.ThreadState()->ThreadStats);
+-    }
++  {
++    std::scoped_lock ListLock(InvalidationTracker->ThreadListMutex);
++    Threads.erase(it);
++  }
++  if (StatAllocHandler) {
++    StatAllocHandler->DeallocateSlot(CPUArea.ThreadState()->ThreadStats);
+   }
+   auto ThreadState = CPUArea.ThreadState();
+ 
+diff --git a/Source/Windows/Common/ExitSuspender.h b/Source/Windows/Common/ExitSuspender.h
+index e78886d..50ededc 100644
+--- a/Source/Windows/Common/ExitSuspender.h
++++ b/Source/Windows/Common/ExitSuspender.h
+@@ -1,51 +1,57 @@
+ // SPDX-License-Identifier: MIT
+ #pragma once
+ 
+-#include "Handle.h"
+-#include <FEXCore/fextl/vector.h>
++#include <array>
++#include <cstddef>
+ #include <ntstatus.h>
++#include <utility>
+ #include <windef.h>
+ #include <winternl.h>
+ 
+ namespace FEX::Windows {
+ // FineWine: suspends the other threads when the process exits, in rounds until one finds nothing left to do. A thread that
+ // is not ready to be suspended may need the front end's lock to get there. So Suspend is called with that lock, for each
+-// thread, and Wait without it.
++// thread, and Wait without it. Nothing is allocated or freed here: a suspended thread could hold the allocator's lock.
+ class ExitSuspender final {
+ public:
+-  // Nothing may be allocated once threads are suspended.
+-  void Reserve(size_t Count) {
+-    Waiting.reserve(Count);
+-  }
+-
+   // Suspended belongs to the thread. It is suspended once, and again only if a thread that still ran has resumed it, so
+   // rounds do not add up to the limit of the suspend count. One that is gone cannot be suspended, and is left out.
++  // Those that are too many for one round come in the next.
+   void Suspend(HANDLE Thread, bool& Suspended) {
++    if (Count == Waiting.size()) {
++      return;
++    }
+     const auto ThreadSuspendCount = static_cast<THREADINFOCLASS>(35); // missing in the toolchain's headers
+-    ULONG Count {};
+-    if (Suspended && !NtQueryInformationThread(Thread, ThreadSuspendCount, &Count, sizeof(Count), nullptr) && Count) {
++    ULONG SuspendCount {};
++    if (Suspended && !NtQueryInformationThread(Thread, ThreadSuspendCount, &SuspendCount, sizeof(SuspendCount), nullptr) && SuspendCount) {
+       return;
+     }
+     const auto Status = RtlWow64SuspendThread(Thread, nullptr);
+     if (Status == STATUS_SUCCESS || Status == STATUS_SUSPEND_COUNT_EXCEEDED) {
+       Suspended = true;
+-      Waiting.emplace_back(DupHandle(Thread, THREAD_GET_CONTEXT));
++      // A copy, because the thread can end before it is waited for, and close this one.
++      NtDuplicateObject(NtCurrentProcess(), Thread, NtCurrentProcess(), &Waiting[Count++], THREAD_GET_CONTEXT, 0, 0);
+     }
+   }
+ 
+-  // Waits until those of this round have stopped, or are gone. False if there were none.
+-  bool Wait() {
+-    const bool Any = !Waiting.empty();
+-    for (const auto& Thread : Waiting) {
++  // Whether this round has found nothing to do.
++  bool Idle() const {
++    return !Count;
++  }
++
++  // Waits until those of this round have stopped, or are gone.
++  void Wait() {
++    while (Count) {
++      const auto Thread = std::exchange(Waiting[--Count], nullptr);
+       CONTEXT TmpContext;
+       TmpContext.ContextFlags = CONTEXT_CONTROL;
+-      NtGetContextThread(*Thread, &TmpContext);
++      NtGetContextThread(Thread, &TmpContext);
++      NtClose(Thread);
+     }
+-    Waiting.clear();
+-    return Any;
+   }
+ 
+ private:
+-  fextl::vector<ScopedHandle> Waiting;
++  std::array<HANDLE, 64> Waiting {};
++  size_t Count {};
+ };
+ } // namespace FEX::Windows
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index ff3308d..39c885b 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -188,16 +188,29 @@ struct BareCpuArea {
+ // A mutex whose owner is not suspended.
+ class UnsuspendableMutex {
+   std::mutex Mutex;
++  std::atomic<DWORD> KeptBy {};
++
++  bool IsKept() const {
++    return KeptBy.load(std::memory_order_relaxed) == GetCurrentThreadId();
++  }
+ 
+ public:
+   void lock() {
+     BlockSuspend();
+-    Mutex.lock();
++    if (!IsKept()) {
++      Mutex.lock();
++    }
+   }
+   void unlock() {
+-    Mutex.unlock();
++    if (!IsKept()) {
++      Mutex.unlock();
++    }
+     UnblockSuspend();
+   }
++  // Nobody but the owner gets it any more. The owner can still take it and give it back.
++  void Keep() {
++    KeptBy.store(GetCurrentThreadId(), std::memory_order_relaxed);
++  }
+ };
+ 
+ struct FrontendThreadData {
+@@ -815,16 +828,23 @@ void BTCpuProcessInit() {
+ static void SuspendAllThreads() {
+   // FineWine: each round takes the lock, so that no thread is created meanwhile, and gives it back before it waits.
+   FEX::Windows::ExitSuspender Suspender;
+-  do {
+-    std::scoped_lock Lock(ThreadCreationMutex);
+-    Suspender.Reserve(Threads.size());
++  while (true) {
++    std::unique_lock Lock(ThreadCreationMutex);
+     for (auto& [TID, Thread] : Threads) {
+       if (TID != GetCurrentThreadId()) {
+         auto FrontendData = GetFrontendThreadData(Thread);
+         Suspender.Suspend(*FrontendData->ThreadHandle, FrontendData->SuspendedForExit);
+       }
+     }
+-  } while (Suspender.Wait());
++    if (Suspender.Idle()) {
++      // The lock stays with this thread, the only one that goes on. One that is just starting is not in the list yet. It
++      // could take the lock now, and Wine would end it before it gives it back.
++      ThreadCreationMutex.Keep();
++      return;
++    }
++    Lock.unlock();
++    Suspender.Wait();
++  }
+ }
+ 
+ void BTCpuProcessTerm(HANDLE Handle, BOOL After, ULONG Status) {
+@@ -926,27 +946,25 @@ void BTCpuThreadTerm(HANDLE Thread, LONG ExitCode) {
+     return;
+   }
+ 
+-  {
+-    std::scoped_lock Lock(ThreadCreationMutex);
+-    auto it = Threads.find(ThreadTID);
+-    if (it == Threads.end()) {
+-      // Thread already terminated
+-      return;
+-    }
++  // FineWine: freeing all of this takes locks too, and the thread's own area goes with it. SuspendAllThreads does not know
++  // the thread any more once it is out of the list, so the lock is held until the end.
++  BareCpuArea EndArea;
++  std::scoped_lock Lock(ThreadCreationMutex);
++  auto it = Threads.find(ThreadTID);
++  if (it == Threads.end()) {
++    // Thread already terminated
++    return;
++  }
+ 
+-    {
+-      std::scoped_lock ListLock(InvalidationTracker->ThreadListMutex);
+-      Threads.erase(it);
+-    }
+-    if (StatAllocHandler) {
+-      StatAllocHandler->DeallocateSlot(TLS.ThreadState()->ThreadStats);
+-    }
++  {
++    std::scoped_lock ListLock(InvalidationTracker->ThreadListMutex);
++    Threads.erase(it);
++  }
++  if (StatAllocHandler) {
++    StatAllocHandler->DeallocateSlot(TLS.ThreadState()->ThreadStats);
+   }
+   auto ThreadState = TLS.ThreadState();
+ 
+-  // FineWine: freeing all of this takes locks too. The thread's own area goes with it.
+-  BareCpuArea EndArea;
+-  SuspendBlocker Blocker;
+   if (Self) {
+     ReplaceCpuArea(&EndArea.Area);
+   } else {

@@ -1,0 +1,25 @@
+From: FineWine
+Subject: [PATCH] server: Give below-normal threads the timers of normal threads.
+
+Latency tier 3 lets macOS end a wait late by four times its length, up to
+75 ms: Sleep(7) on a below-normal thread took up to 35 ms. Games run workers
+and pacing threads at that priority. Use tier 1, as for normal threads. The
+throughput tier stays, and so do the lowest and idle priorities.
+
+Generated-by: LLM
+---
+diff --git a/server/thread.c b/server/thread.c
+--- a/server/thread.c
++++ b/server/thread.c
+@@ -264,9 +264,9 @@
+         throughput_qos = THROUGHPUT_QOS_TIER_5;
+         latency_qos = LATENCY_QOS_TIER_3;
+         break;
+-    case THREAD_PRIORITY_BELOW_NORMAL: /* THREAD_QOS_UTILITY */
++    case THREAD_PRIORITY_BELOW_NORMAL: /* THREAD_QOS_UTILITY, but with timers as for normal threads */
+         throughput_qos = THROUGHPUT_QOS_TIER_2;
+-        latency_qos = LATENCY_QOS_TIER_3;
++        latency_qos = LATENCY_QOS_TIER_1;  /* tier 3 lets macOS end a sleep of 7 ms 28 ms late */
+         break;
+     case THREAD_PRIORITY_NORMAL: /* THREAD_QOS_LEGACY */
+     case THREAD_PRIORITY_ABOVE_NORMAL: /* THREAD_QOS_USER_INITIATED */

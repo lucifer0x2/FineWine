@@ -61,7 +61,7 @@
 "main.program_count_single" = "برنامج واحد";
 "main.program_count_multiple" = "%lld برامج";
 "main.add_runtime_title" = "إضافة بيئة تشغيل Wine";
-"main.add_runtime_desc" = "يشغل FineWine برامج Windows باستخدام بيئة تشغيل Wine، وهذه النسخة من التطبيق لا تحتوي على واحدة. نزّل FineWine من جديد، أو أضف مجلد بيئة تشغيل FineWine. لا يمكن استخدام Wine الخاص بـ CrossOver.";
+"main.add_runtime_desc" = "اختر مجلد تشغيل Wine محليًا موثوقًا. هذه النسخة لا تتضمن Wine.";
 "main.add_runtime_btn" = "إضافة بيئة تشغيل…";
 "main.first_prefix_title" = "أنشئ حاويتك الأولى";
 "main.first_prefix_desc" = "الحاوية هي بيئة Windows قائمة بذاتها. يمكن أن يكون لكل لعبة أو برنامج حاويته الخاصة مع إعداداته المستقلة.";
@@ -90,7 +90,6 @@
 "settings.remove_external_msg" = "سيتم إزالة هذا المجلد من تتبع FineWine، لكنه لن يُحذف من القرص.";
 "settings.remove_users_prefix" = " هذه الحاويات تستخدمها وستحتاج إلى بيئة تشغيل أخرى: %@.";
 "settings.discord_card" = "Discord";
-"settings.discord_footnote" = "يظهر النشاط باسم تطبيق Discord الخاص بـ FineWine. لاستخدام تطبيقك الخاص بدلًا من ذلك (اسمه وصورته هما ما يعرضه Discord)، أنشئ تطبيقاً في discord.com/developers وألصق معرف التطبيق (Application ID) هنا، أو اتركه فارغًا لاستخدام تطبيق FineWine. لا يُرسل أي شيء إلى أي مكان سوى تطبيق Discord على هذا الجهاز.";
 "settings.discord_toggle_title" = "إظهار ما ألعبه في Discord";
 "settings.discord_toggle_desc" = "أثناء تشغيل برنامج عبر FineWine، يكون اسمه هو نشاطك في Discord، إلى جانب مدة لعبك. لا تُعرض أدوات Wine ومثبتاته أبداً.";
 "settings.discord_app_id" = "معرف التطبيق (Application ID)";
@@ -624,76 +623,8 @@
 "snapshot.err_other_prefix" = "هذه اللقطة تخص حاوية أخرى.";
 "snapshot.err_damaged" = "اللقطة ناقصة أو تالفة: لا تحتوي نسخة الحاوية فيها على ملف إعدادات FineWine.";
 "snapshot.err_outside" = "هذا المجلد ليس من لقطات FineWine، لذلك تُرك كما هو.";
-"settings.discord_app_id_placeholder" = "معرّف FineWine (اتركه فارغاَ)";
 
-/* Updates of FineWine itself */
 "app.close" = "إغلاق";
-"update.window_title" = "تحديث FineWine";
-"update.check_menu" = "التحقق من التحديثات…";
-"update.banner_title" = "يتوفر تحديث";
-"update.card" = "التحديثات";
-"update.card_footnote" = "يتحقق FineWine من صفحة إصداراته في GitHub. لا يُرسل أي شيء عنك أو عن هذا الـ Mac. التحديث يستبدل التطبيق وبيئة Wine التي بداخله؛ أما حاوياتك وألعابك وإعداداتك فلا تُمس.";
-"update.channel_label" = "قناة التحديث";
-"update.channel_detail" = "الإصدار المستقر: النسخ المستقرة والمختبرة فقط. بيتا: نسخ تجريبية لما هو قادم بالإضافة إلى الإصدارات المستقرة. النسخة الليلية: كل بناء آلي بالإضافة إلى نسخ بيتا والإصدارات المستقرة، وهي الأقل اختباراً.";
-"update.channel_release" = "مستقر";
-"update.channel_beta" = "بيتا";
-"update.channel_nightly" = "ليلي";
-"update.automatic_title" = "التحقق من التحديثات تلقائياً";
-"update.automatic_desc" = "عند تشغيل FineWine، وكل ست ساعات أثناء عمله.";
-"update.current_build" = "هذا البناء: %@";
-"update.check_now" = "تحقق الآن";
-"update.view" = "عرض التحديث";
-"update.checking" = "جارٍ التحقق من التحديثات…";
-"update.never_checked" = "لم يتم التحقق بعد.";
-"update.last_checked" = "آخر تحقق %@.";
-"update.status_available" = "متوفر: %@";
-"update.up_to_date_title" = "FineWine محدَّث لآخر إصدار";
-"update.up_to_date_detail" = "لا يوجد إصدار أحدث من هذا البناء على قناة %@.";
-"update.available_title" = "يتوفر إصدار جديد من FineWine";
-"update.no_notes" = "هذا الإصدار بلا وصف.";
-"update.programs_running_note" = "هناك برامج تعمل في إحدى الحاويات. هي تعمل من بيئة Wine الموجودة داخل FineWine، لذلك يُوقف تشغيلها قبل تثبيت التحديث. احفظ لعبتك أولاً.";
-"update.skip" = "تخطي هذا الإصدار";
-"update.skip_help" = "لن يعرض FineWine هذا الإصدار تلقائياً مجدداً. يمكن عرضه باستخدام زر «تحقق الآن».";
-"update.open_page" = "صفحة الإصدار";
-"update.open_releases" = "كل الإصدارات";
-"update.later" = "لاحقاً";
-"update.install" = "تثبيت التحديث";
-"update.install_closing" = "إيقاف البرامج والتثبيت";
-"update.try_again" = "حاول مجدداً";
-"update.downloading_title" = "جارٍ تنزيل التحديث";
-"update.installing_title" = "جارٍ تثبيت التحديث";
-"update.download_progress" = "%@ من %@ (%lld%%)";
-"update.failed_title" = "تعذر تثبيت التحديث";
-"update.log_downloading" = "جارٍ تنزيل %@ (%@)";
-"update.log_downloaded" = "اكتمل التنزيل.";
-"update.log_fetching_checksums" = "جارٍ جلب المجاميع الاختبارية (checksums) للإصدار.";
-"update.log_verifying" = "جارٍ فحص الملف المنزَّل.";
-"update.log_no_checksum" = "لا يتضمن الإصدار مجموعًا اختباريًا (checksum) لهذا الملف؛ لذا ستتم المتابعة دون هذا الفحص.";
-"update.log_checksum_ok" = "المجموع الاختباري (checksum) مطابق (SHA-256 %@…).";
-"update.log_unpacking" = "جارٍ فك الحزمة.";
-"update.log_checking_signature" = "جارٍ فحص توقيع التطبيق.";
-"update.log_unpacked" = "تم فك FineWine %@.";
-"update.log_closing_programs" = "جارٍ إيقاف البرامج قيد التشغيل.";
-"update.log_replacing" = "جارٍ استبدال %@";
-"update.log_replaced" = "تم التثبيت بنجاح؛ الإصدار السابق نُقل إلى سلة المهملات.";
-"update.log_relaunching" = "جارٍ تشغيل الإصدار الجديد.";
-"update.log_cancelled" = "أُلغي التنزيل.";
-"update.log_failed" = "فشل: %@";
-"update.err_rate_limited" = "GitHub لا يستجيب حاليًا لطلبات التحقق من التحديثات لتجاوز حد الطلبات. أعد المحاولة بعد قليل.";
-"update.err_feed_status" = "استجاب GitHub لطلب التحقق من التحديث برسالة خطأ (%lld).";
-"update.err_download_status" = "فشل التنزيل (%lld).";
-"update.err_checksum" = "الملف المنزَّل %@ تالف: مجموعه الاختباري (checksum) لا يطابق ما في الإصدار لذا لم يُثبَّت شيء.";
-"update.err_unpack" = "تعذر فك حزمة التحديث: %@";
-"update.err_no_app" = "الملف المنزَّل لا يحتوي على تطبيق.";
-"update.err_wrong_app" = "الملف المنزَّل ليس FineWine (بل %@).";
-"update.err_needs_macos" = "هذا التحديث يتطلب macOS %@ أو أحدث.";
-"update.err_signature" = "توقيع التحديث غير سليم: %@";
-"update.err_signature_blocked" = "فشل التحقق من توقيع التحديث (%@). قد يكون برنامج الأمان أو مكافحة الفيروسات على هذا الـ Mac يحظر أو يعزل ملفات Windows الخاصة بـ Wine أثناء فك الضغط — جرّب استثناء FineWine من الفحص الفوري أو إيقافه مؤقتاً أثناء التحديث.";
-"update.err_not_writable" = "لا يستطيع FineWine الكتابة في %@. انقل FineWine إلى مجلد تستطيع تعديله مثل مجلد التطبيقات، أو ثبّت التحديث يدويًا من صفحة الإصدارات.";
-"update.err_replace" = "تعذر تثبيت الإصدار الجديد: %@. تم التراجع إلى الإصدار السابق.";
-"update.err_not_an_app" = "هذه النسخة من FineWine لا تعمل من تطبيق، لذلك لا تستطيع استبدال نفسها.";
-"update.err_translocated" = "يشغّل macOS تطبيق FineWine من موقع مؤقت لأنه فُتح مباشرة من مكان التنزيل. انقل FineWine إلى مجلد التطبيقات وافتحه من هناك ثم حدّث مجدداً.";
-"update.err_programs_running" = "ما زالت هناك برامج تعمل في إحدى الحاويات.";
 
 /* Importing a CrossOver bottle */
 "bottle.import_btn" = "استيراد قارورة CrossOver…";
@@ -975,22 +906,8 @@
 "profile.detail_dll_overrides" = "تجاوزات DLL";
 "profile.detail_environment" = "متغيرات البيئة";
 
-/* Runtimes from the releases page, the kept runtime on update, and the newer-runtime question */
-"runtime_dl.title" = "بيئات التشغيل في صفحة إصدارات FineWine";
+/* Local runtime selection */
 "runtime_dl.refresh" = "تحديث";
-"runtime_dl.none" = "لم تُنشر أي بيئة تشغيل بعد.";
-"runtime_dl.err_list" = "تعذر الوصول إلى صفحة الإصدارات: %@";
-"runtime_dl.support" = "إصدار دعم";
-"runtime_dl.installing" = "جارٍ التثبيت…";
-"runtime_dl.installed" = "مثبّتة";
-"runtime_dl.download" = "تنزيل";
-"runtime_dl.err_install" = "تعذر تثبيت بيئة التشغيل “%@”";
-"runtime_dl.err_bad_archive" = "“%@” ليس أرشيف بيئة تشغيل FineWine.";
-"runtime_dl.err_unpack" = "تعذر فك أرشيف بيئة التشغيل: %@";
-"runtime_dl.log_unpacking" = "جارٍ فك أرشيف بيئة التشغيل";
-"runtime_dl.log_installed" = "تم تثبيت %@";
-"update.log_runtime_kept" = "تم الاحتفاظ ببيئة تشغيل FineWine هذه (%@) لتبقى متاحة للحاويات المعتمدة عليها";
-"update.err_runtime_keep" = "تم إلغاء التحديث لتعذر الاحتفاظ ببيئة تشغيل FineWine هذه: %@";
 "runtime_upgrade.title" = "هل تريد استخدام أحدث بيئة تشغيل لـ “%@”؟";
 "runtime_upgrade.message" = "تستخدم هذه البادئة %@. يتوفر الآن في FineWine ‏%@، وهي أحدث. قد تتصرف البرامج التي كانت تعمل بشكل مختلف على بيئة تشغيل جديدة؛ تبقى البيئة الأقدم مثبتة، ويمكن الرجوع إليها من التكوين.";
 "runtime_upgrade.upgrade" = "استخدام الأحدث";
@@ -1036,7 +953,6 @@
 "shell.add_profile" = "إعداد مسبق من هذه الحاوية";
 "shell.add_section_profiles" = "الإعدادات المسبقة والوسوم";
 "shell.add_tag" = "وسم جديد";
-"shell.add_runtime_download" = "تنزيل بيئة تشغيل";
 "shell.change_runtime" = "تغيير بيئة التشغيل…";
 "shell.manage_runtimes" = "إدارة بيئات التشغيل…";
 "shell.location_help" = "محفوظة في %@";
@@ -1107,8 +1023,8 @@
 "runtime_regen.has_packaged" = "بيئة التشغيل محزومة";
 "runtime_regen.has_built" = "Wine مُجمَّع";
 "runtime_regen.change_repo" = "تغيير…";
-"runtime_regen.choose_repo" = "اختر مستودع Endfield_FineWine";
-"runtime_regen.repo_not_found" = "تعذّر العثور على مستودع Endfield_FineWine تلقائيًا. يُرجى تحديد مجلد المستودع.";
+"runtime_regen.choose_repo" = "اختر مستودع FineWine Local";
+"runtime_regen.repo_not_found" = "تعذّر العثور على مستودع FineWine Local تلقائيًا. يُرجى تحديد مجلد المستودع.";
 "runtime_regen.locate_repo" = "تحديد موقع المستودع…";
 "runtime_regen.mode_card" = "إجراء إعادة الإنشاء";
 "runtime_regen.destination_card" = "موقع الوجهة";
@@ -1319,7 +1235,7 @@
 "error.out_of_memory" = "نفدت الذاكرة.";
 "error.copy_failed" = "تعذّر نسخ “%@”: %@.";
 "error.runtime_cant_use" = "لا يمكن استخدام بيئة التشغيل “%@”: %@";
-"error.regen_bad_repo" = "“%@” ليس مستودع Endfield_FineWine صالحًا.";
+"error.regen_bad_repo" = "“%@” ليس مستودع FineWine Local صالحًا.";
 "error.regen_no_package" = "لم يتم العثور على بيئة تشغيل محزومة في %@. يُرجى تشغيل «إعادة الإنشاء والحزم» أولًا.";
 "error.regen_no_manifest" = "اكتمل البناء، لكن لم يُنتَج runtime.json في %@.";
 "error.regen_destination" = "موقع الوجهة غير متاح أو القرص غير متصل.";
@@ -1429,7 +1345,6 @@
 "about.channel" = "القناة";
 "about.channel_dev" = "إصدار التطوير";
 "about.commit" = "الإيداع";
-"about.view_commit" = "عرض هذا الإيداع على GitHub";
 "about.built" = "تاريخ البناء";
 "about.macos_minimum" = "يعمل على";
 "about.macos_or_later" = "macOS %@ أو أحدث";

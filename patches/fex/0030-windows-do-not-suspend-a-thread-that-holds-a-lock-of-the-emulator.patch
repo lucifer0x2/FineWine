@@ -1,0 +1,643 @@
+Windows: do not suspend a thread that holds a lock of the emulator (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+Wine suspends a thread at once, wherever it is, unless the thread's CPU area says
+that it is inside the emulator and names a doorbell. Then the thread is told, and
+suspends itself when it is ready. Threads held FEX's locks without that, and every
+thread that needed the lock waited for them. If that was the one that suspended
+them, or one whose context that one waited for, the program hung for good. Garbage
+collectors, TerminateThread and FEX itself at the exit of a program do this.
+
+- A 32-bit thread in VirtualAlloc, VirtualProtect and the like holds the thread
+  creation lock during the system call. ntdll marks x64 threads there, wow64.dll
+  does not mark 32-bit ones. Now whoever holds or waits for that lock is marked,
+  also while a thread ends and while a file read looks at the page lists.
+- A thread that starts holds the same lock all through, and had no doorbell before
+  the end. It has one from the start, for 32-bit programs in a CPU area of its own
+  until FEX's is there.
+- Memory calls of another process on this one come as two work items, one from
+  before the call and one from after it. FEX took the lock with the first and gave
+  it back with the second. Any two threads can get them, so a thread went on with
+  the program and held the lock, and marks would stay with the wrong thread. The
+  other process does not wait for either, so holding the lock was of no use. All is
+  now done with the second item. Every lock and mark is taken and released by the
+  same thread within one call. 32-bit and x64.
+- At the exit of a program FEX suspends all other threads. It waited for them with
+  the lock held, although they may need it to get to where they can stop, and tried
+  for ever to suspend a thread that another process had ended. Now it waits without
+  the lock, suspends each thread once, and leaves out those that are gone.
+- An x64 thread that ends freed the memory of its doorbell, which Wine could still
+  ring. It uses another one from then on.
+
+Found with a build that records the lock states, and by a review.
+
+Tests: tests/runtime/code-rewrite-churn.c, cases suspend, begin and terminate, and
+code-cross-process.c, x64 and 32-bit. On an M3 Pro each of the two programs ran 60
+times as a 32-bit and 30 times as an x64 one without a hang.
+
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index c3099e5..41e1f7d 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -46,6 +46,7 @@ $end_info$
+ #include "Common/CRT/CRT.h"
+ #include "Common/PortabilityInfo.h"
+ #include "Common/Handle.h"
++#include "Common/ExitSuspender.h"
+ #include "DummyHandlers.h"
+ #include "BTInterface.h"
+ #include "Windows/Common/SHMStats.h"
+@@ -144,6 +145,10 @@ struct ThreadCPUArea {
+ struct FrontendThreadData {
+   FEX::Windows::ScopedHandle ThreadHandle;
+   bool InLockedRWXRead {};
++  // FineWine: while the thread takes in what other processes did to this one's memory (see LockMemoryCall).
++  bool InCrossProcessWork {};
++  // FineWine: see ExitSuspender.
++  bool SuspendedForExit {};
+   uint32_t MixedReadMisses[64] {};
+   FrontendThreadData(FEX::Windows::ScopedHandle&& ThreadHandle)
+     : ThreadHandle {std::move(ThreadHandle)} {}
+@@ -177,6 +182,33 @@ FrontendThreadData* GetFrontendThreadData(FEXCore::Core::InternalThreadState* Th
+   return static_cast<FrontendThreadData*>(Thread->FrontendPtr);
+ }
+ 
++// FineWine: a memory call of this process is announced before and after it, by the thread that makes it, and holds the lock
++// in between. For one of another process there are two work items. Any two threads can get them, at any time after the
++// call, and either can be missing. A lock kept from the one to the other would be held by a thread that goes on running
++// the program, for good if the second one does not come. The first item is of no use, so all is done with the second.
++// Returns false if there is nothing to do.
++bool LockMemoryCall(FEXCore::Core::InternalThreadState* Thread, bool After) {
++  const bool CrossProcess = Thread && GetFrontendThreadData(Thread)->InCrossProcessWork;
++  if (CrossProcess && !After) {
++    return false;
++  }
++  if (CrossProcess || !After) {
++    ThreadCreationMutex.lock();
++  }
++  return true;
++}
++
++void ProcessCrossProcessWork() {
++  // Mark this thread as inside the emulator, or what FEX does with its own memory meanwhile is announced as well.
++  auto* Area = GetCPUArea().Area;
++  auto* FrontendData = GetFrontendThreadData(GetCPUArea().ThreadState());
++  const auto PreviousMark = std::exchange(Area->InSyscallCallback, true);
++  FrontendData->InCrossProcessWork = true;
++  ProcessPendingCrossProcessEmulatorWork();
++  FrontendData->InCrossProcessWork = false;
++  Area->InSyscallCallback = PreviousMark;
++}
++
+ bool IsEmulatorStackAddress(const ThreadCPUArea CPUArea, uint64_t Address) {
+   return Address <= CPUArea.EmulatorStackBase() && Address >= CPUArea.EmulatorStackLimit();
+ }
+@@ -681,7 +713,7 @@ public:
+   ECSyscallHandler() = default;
+ 
+   void HandleSyscall(FEXCore::Core::CpuStateFrame* Frame) override {
+-    ProcessPendingCrossProcessEmulatorWork();
++    ProcessCrossProcessWork();
+ 
+     // Manually raise an exeption with the current JIT state packed into a native context, ntdll handles this and
+     // reenters the JIT (see dlls/ntdll/signal_arm64ec.c in wine).
+@@ -723,13 +755,13 @@ public:
+   }
+ 
+   void PreCompile() override {
+-    ProcessPendingCrossProcessEmulatorWork();
++    ProcessCrossProcessWork();
+   }
+ };
+ } // namespace Exception
+ 
+ extern "C" void SyncThreadContext(CONTEXT* Context) {
+-  ProcessPendingCrossProcessEmulatorWork();
++  ProcessCrossProcessWork();
+   auto* Thread = GetCPUArea().ThreadState();
+   // All other EFlags bits are lost when converting to/from an ARM64EC context, so merge them in from the current JIT state.
+   // This is advisable over dropping their values as thread suspend/resume uses this function, and that can happen at any point in guest code.
+@@ -876,45 +908,18 @@ NTSTATUS ProcessInit() {
+ }
+ 
+ static void SuspendAllThreads() {
+-  // Pulse suspending with lock to ensure threads exit.
+-  const auto CurrentThread = GetCurrentThreadId();
+-  while (true) {
+-    bool AllSuspended = true;
+-    {
+-      // Hold the thread creation mutex so none are created while we're suspending.
+-      std::scoped_lock Lock(ThreadCreationMutex);
+-      for (auto& Thread : Threads) {
+-        bool Self = Thread.first == CurrentThread;
+-        if (Self) {
+-          // Don't suspend self.
+-          continue;
+-        }
+-
+-        auto FrontendData = GetFrontendThreadData(Thread.second);
+-        ULONG SuspendCount {};
+-        RtlWow64SuspendThread(*FrontendData->ThreadHandle, &SuspendCount);
+-
+-        if (SuspendCount != 0) {
+-          // This will wait for the thread to be suspended. Only execute if we know the thread /should/ be suspended.
+-          // SuspendCount may saturate to max, but we don't care here.
+-          CONTEXT TmpContext;
+-          TmpContext.ContextFlags = CONTEXT_CONTROL;
+-          NtGetContextThread(*FrontendData->ThreadHandle, &TmpContext);
+-        } else {
+-          // Wasn't suspended.
+-          AllSuspended = false;
+-        }
++  // FineWine: each round takes the lock, so that no thread is created meanwhile, and gives it back before it waits.
++  FEX::Windows::ExitSuspender Suspender;
++  do {
++    std::scoped_lock Lock(ThreadCreationMutex);
++    Suspender.Reserve(Threads.size());
++    for (auto& [TID, Thread] : Threads) {
++      if (TID != GetCurrentThreadId()) {
++        auto FrontendData = GetFrontendThreadData(Thread);
++        Suspender.Suspend(*FrontendData->ThreadHandle, FrontendData->SuspendedForExit);
+       }
+     }
+-
+-    if (AllSuspended) {
+-      // All threads suspended, free to continue.
+-      break;
+-    }
+-
+-    // Wait a second to let threads catch up.
+-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+-  }
++  } while (Suspender.Wait());
+ }
+ 
+ void ProcessTerm(HANDLE Handle, BOOL After, NTSTATUS Status) {
+@@ -1196,9 +1201,7 @@ void NotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot, BOOL
+     return;
+   }
+ 
+-  if (!After) {
+-    ThreadCreationMutex.lock();
+-  } else {
++  if (LockMemoryCall(GetCPUArea().ThreadState(), After) && After) {
+     // MEM_RESET(_UNDO) ignores the passed permissions.
+     // MEM_RESERVE doesn't actually allow anything to use the memory.
+     const bool WasSuccess = Status == STATUS_SUCCESS;
+@@ -1220,16 +1223,19 @@ void NotifyMemoryFree(void* Address, SIZE_T Size, ULONG FreeType, BOOL After, NT
+   }
+ 
+   static FEX::Windows::InvalidationTracker::AllocationRange WholeAllocation; // Protected by ThreadCreationMutex.
++  if (!LockMemoryCall(GetCPUArea().ThreadState(), After)) {
++    return;
++  }
+   if (!After) {
+-    ThreadCreationMutex.lock();
+     WholeAllocation = Size ? FEX::Windows::InvalidationTracker::AllocationRange {} :
+                              InvalidationTracker->QueryAllocationRange(reinterpret_cast<uint64_t>(Address));
+   } else {
++    const auto Whole = std::exchange(WholeAllocation, {});
+     if (!Status) {
+       if (Size) {
+         InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), Size, true);
+-      } else if (WholeAllocation.Size) {
+-        InvalidationTracker->InvalidateAlignedInterval(WholeAllocation.Base, WholeAllocation.Size, true);
++      } else if (Whole.Size) {
++        InvalidationTracker->InvalidateAlignedInterval(Whole.Base, Whole.Size, true);
+       }
+     }
+     ThreadCreationMutex.unlock();
+@@ -1241,9 +1247,7 @@ void NotifyMemoryProtect(void* Address, SIZE_T Size, ULONG NewProt, BOOL After,
+     return;
+   }
+ 
+-  if (!After) {
+-    ThreadCreationMutex.lock();
+-  } else {
++  if (LockMemoryCall(GetCPUArea().ThreadState(), After) && After) {
+     if (!Status) {
+       InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), NewProt);
+     }
+@@ -1365,9 +1369,13 @@ void BTCpu64NotifyReadFile(HANDLE Handle, void* Address, SIZE_T Size, BOOL After
+ }
+ 
+ NTSTATUS ThreadInit() {
++  const auto CPUArea = GetCPUArea();
++  // FineWine: ntdll has marked this thread as inside the emulator, but without a doorbell Wine suspends it at once, with
++  // the lock taken here. Have one from the start.
++  ULONG StartDoorbell {};
++  CPUArea.Area->SuspendDoorbell = &StartDoorbell;
+   std::scoped_lock Lock(ThreadCreationMutex);
+   FEX::Windows::InitCRTThread();
+-  const auto CPUArea = GetCPUArea();
+ 
+   static constexpr size_t EmulatorStackSize = 0x40000;
+   const uint64_t EmulatorStack =
+@@ -1442,6 +1450,10 @@ NTSTATUS ThreadInit() {
+ 
+   CPUArea.ThreadState() = Thread;
+   CPUArea.Area->SuspendDoorbell = reinterpret_cast<ULONG*>(&Thread->CurrentFrame->SuspendDoorbell);
++  std::atomic_signal_fence(std::memory_order_seq_cst);
++  if (StartDoorbell) {
++    *CPUArea.Area->SuspendDoorbell = StartDoorbell;
++  }
+   return STATUS_SUCCESS;
+ }
+ 
+@@ -1491,6 +1503,12 @@ NTSTATUS ThreadTerm(HANDLE Thread, LONG ExitCode) {
+   }
+   auto ThreadState = CPUArea.ThreadState();
+ 
++  if (Self) {
++    // FineWine: the doorbell is part of the state freed here, and Wine can still ring it until the thread is gone.
++    static ULONG EndDoorbell;
++    CPUArea.Area->SuspendDoorbell = &EndDoorbell;
++  }
++
+   delete GetFrontendThreadData(ThreadState);
+ 
+   // GDT and LDT are mirrored, only free one.
+diff --git a/Source/Windows/Common/ExitSuspender.h b/Source/Windows/Common/ExitSuspender.h
+new file mode 100644
+index 0000000..e78886d
+--- /dev/null
++++ b/Source/Windows/Common/ExitSuspender.h
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++
++#include "Handle.h"
++#include <FEXCore/fextl/vector.h>
++#include <ntstatus.h>
++#include <windef.h>
++#include <winternl.h>
++
++namespace FEX::Windows {
++// FineWine: suspends the other threads when the process exits, in rounds until one finds nothing left to do. A thread that
++// is not ready to be suspended may need the front end's lock to get there. So Suspend is called with that lock, for each
++// thread, and Wait without it.
++class ExitSuspender final {
++public:
++  // Nothing may be allocated once threads are suspended.
++  void Reserve(size_t Count) {
++    Waiting.reserve(Count);
++  }
++
++  // Suspended belongs to the thread. It is suspended once, and again only if a thread that still ran has resumed it, so
++  // rounds do not add up to the limit of the suspend count. One that is gone cannot be suspended, and is left out.
++  void Suspend(HANDLE Thread, bool& Suspended) {
++    const auto ThreadSuspendCount = static_cast<THREADINFOCLASS>(35); // missing in the toolchain's headers
++    ULONG Count {};
++    if (Suspended && !NtQueryInformationThread(Thread, ThreadSuspendCount, &Count, sizeof(Count), nullptr) && Count) {
++      return;
++    }
++    const auto Status = RtlWow64SuspendThread(Thread, nullptr);
++    if (Status == STATUS_SUCCESS || Status == STATUS_SUSPEND_COUNT_EXCEEDED) {
++      Suspended = true;
++      Waiting.emplace_back(DupHandle(Thread, THREAD_GET_CONTEXT));
++    }
++  }
++
++  // Waits until those of this round have stopped, or are gone. False if there were none.
++  bool Wait() {
++    const bool Any = !Waiting.empty();
++    for (const auto& Thread : Waiting) {
++      CONTEXT TmpContext;
++      TmpContext.ContextFlags = CONTEXT_CONTROL;
++      NtGetContextThread(*Thread, &TmpContext);
++    }
++    Waiting.clear();
++    return Any;
++  }
++
++private:
++  fextl::vector<ScopedHandle> Waiting;
++};
++} // namespace FEX::Windows
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index 5baaf68..2ee31d8 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -48,6 +48,7 @@ $end_info$
+ #include "Common/CRT/CRT.h"
+ #include "Common/PortabilityInfo.h"
+ #include "Common/Handle.h"
++#include "Common/ExitSuspender.h"
+ #include "DummyHandlers.h"
+ #include "BTInterface.h"
+ #include "Windows/Common/SHMStats.h"
+@@ -115,16 +116,104 @@ WOW64_CONTEXT* GetWow64Context() {
+   return WowContext;
+ }
+ 
++// FineWine: Wine suspends a thread at once, wherever it is, unless its area says that it is inside the emulator. Then it
++// rings the doorbell, and the thread suspends itself when it is ready. A thread suspended with a lock of the emulator
++// stops every other one that needs the lock, and whoever suspended it if that is one of them. So a thread is marked
++// with InSyscallCallback, as ntdll does for x64, for as long as it holds or waits for one. Marks are counted. Whoever
++// takes a lock also releases it, so they always belong to the thread that runs (see LockMemoryCall).
++void BlockSuspend() {
++  if (auto* Area = TLS {NtCurrentTeb()}.CpuArea()) {
++    ++Area->InSyscallCallback;
++  }
++}
++
++void YieldToSuspender(CHPE_V2_CPU_AREA_INFO* Area) {
++  if (*Area->SuspendDoorbell) {
++    CONTEXT ResumeContext;
++    RtlCaptureContext(&ResumeContext);
++    if (*Area->SuspendDoorbell) {
++      NtContinue(&ResumeContext, FALSE);
++    }
++  }
++}
++
++void UnblockSuspend() {
++  auto* Area = TLS {NtCurrentTeb()}.CpuArea();
++  // Inside the emulator the next block looks at the doorbell.
++  if (Area && !--Area->InSyscallCallback && !Area->InSimulation) {
++    YieldToSuspender(Area);
++  }
++}
++
++struct SuspendBlocker {
++  SuspendBlocker() {
++    BlockSuspend();
++  }
++  ~SuspendBlocker() {
++    UnblockSuspend();
++  }
++};
++
++// Makes Area the one of this thread, with the marks and the doorbell of the one before. A signal can come at any point.
++void ReplaceCpuArea(CHPE_V2_CPU_AREA_INFO* Area) {
++  auto& Current = TLS {NtCurrentTeb()}.CpuArea();
++  auto* Previous = Current;
++  if (Previous) {
++    Area->InSyscallCallback = Previous->InSyscallCallback;
++  }
++  std::atomic_signal_fence(std::memory_order_seq_cst);
++  Current = Area;
++  std::atomic_signal_fence(std::memory_order_seq_cst);
++  if (Previous && *Previous->SuspendDoorbell) {
++    *Area->SuspendDoorbell = *Previous->SuspendDoorbell;
++  }
++}
++
++// For a thread that has no FEX state yet, or none any more.
++struct BareCpuArea {
++  CHPE_V2_CPU_AREA_INFO Area {};
++  ULONG Doorbell {};
++
++  BareCpuArea() {
++    Area.SuspendDoorbell = &Doorbell;
++  }
++  ~BareCpuArea() {
++    auto& Current = TLS {NtCurrentTeb()}.CpuArea();
++    if (Current == &Area) {
++      Current = nullptr;
++    }
++  }
++};
++
++// A mutex whose owner is not suspended.
++class UnsuspendableMutex {
++  std::mutex Mutex;
++
++public:
++  void lock() {
++    BlockSuspend();
++    Mutex.lock();
++  }
++  void unlock() {
++    Mutex.unlock();
++    UnblockSuspend();
++  }
++};
++
+ struct FrontendThreadData {
+   FEX::Windows::ScopedHandle ThreadHandle;
+   EXCEPTION_RECORD TmpRecord {};
+   bool InLockedRWXRead {};
++  // FineWine: while the thread takes in what other processes did to this one's memory (see LockMemoryCall).
++  bool InCrossProcessWork {};
++  // FineWine: see ExitSuspender.
++  bool SuspendedForExit {};
+   CHPE_V2_CPU_AREA_INFO CpuArea {};
+ 
+   FrontendThreadData(const TLS& TLS, FEX::Windows::ScopedHandle&& ThreadHandle)
+     : ThreadHandle {std::move(ThreadHandle)} {
+     CpuArea.SuspendDoorbell = reinterpret_cast<ULONG*>(&TLS.ThreadState()->CurrentFrame->SuspendDoorbell);
+-    TLS.CpuArea() = &CpuArea;
++    ReplaceCpuArea(&CpuArea);
+   }
+ };
+ 
+@@ -147,7 +236,7 @@ std::optional<FEX::Windows::CPUFeatures> CPUFeatures;
+ std::optional<FEX::Windows::OvercommitTracker> OvercommitTracker;
+ std::optional<FEX::Windows::ImageTracker> ImageTracker;
+ 
+-std::mutex ThreadCreationMutex;
++UnsuspendableMutex ThreadCreationMutex;
+ // Map of TIDs to their FEX thread state, `ThreadCreationMutex` must be locked when accessing
+ std::unordered_map<DWORD, FEXCore::Core::InternalThreadState*> Threads;
+ 
+@@ -167,6 +256,29 @@ FrontendThreadData* GetFrontendThreadData(FEXCore::Core::InternalThreadState* Th
+   return static_cast<FrontendThreadData*>(Thread->FrontendPtr);
+ }
+ 
++// FineWine: a memory call of this process is announced before and after it, by the thread that makes it, and holds the lock
++// in between. For one of another process there are two work items. Any two threads can get them, at any time after the
++// call, and either can be missing. A lock kept from the one to the other would be held by a thread that goes on running
++// the program, for good if the second one does not come. The first item is of no use, so all is done with the second.
++// Returns false if there is nothing to do.
++bool LockMemoryCall(FEXCore::Core::InternalThreadState* Thread, bool After) {
++  const bool CrossProcess = Thread && GetFrontendThreadData(Thread)->InCrossProcessWork;
++  if (CrossProcess && !After) {
++    return false;
++  }
++  if (CrossProcess || !After) {
++    ThreadCreationMutex.lock();
++  }
++  return true;
++}
++
++void ProcessCrossProcessWork() {
++  auto* FrontendData = GetFrontendThreadData(GetTLS().ThreadState());
++  FrontendData->InCrossProcessWork = true;
++  Wow64ProcessPendingCrossProcessItems();
++  FrontendData->InCrossProcessWork = false;
++}
++
+ uint64_t GetWowTEB(void* TEB) {
+   static constexpr size_t WowTEBOffsetMemberOffset {0x180c};
+   return static_cast<uint64_t>(
+@@ -441,13 +553,7 @@ void LockJITContext() {
+ void UnlockJITContext() {
+   CHPE_V2_CPU_AREA_INFO* CpuArea = GetTLS().CpuArea();
+   CpuArea->InSimulation = 0;
+-  if (*CpuArea->SuspendDoorbell) {
+-    CONTEXT ResumeContext;
+-    RtlCaptureContext(&ResumeContext);
+-    if (*CpuArea->SuspendDoorbell) {
+-      NtContinue(&ResumeContext, FALSE);
+-    }
+-  }
++  YieldToSuspender(CpuArea);
+ }
+ 
+ bool HandleSuspendInterrupt(CONTEXT* Context) {
+@@ -568,7 +674,7 @@ public:
+ 
+       Context::FlushThreadStateContext();
+       Context::UnlockJITContext();
+-      Wow64ProcessPendingCrossProcessItems();
++      ProcessCrossProcessWork();
+       ReturnRAX = static_cast<uint32_t>(Wow64SystemServiceEx(static_cast<UINT>(EntryRAX), FEXCore::GuestPtr<UINT>(ReturnRSP + 4)));
+       Context::LockJITContext();
+       Frame->State.gregs[FEXCore::X86State::REG_RAX] = ReturnRAX;
+@@ -610,7 +716,7 @@ public:
+   }
+ 
+   void PreCompile() override {
+-    Wow64ProcessPendingCrossProcessItems();
++    ProcessCrossProcessWork();
+   }
+ };
+ 
+@@ -699,46 +805,18 @@ void BTCpuProcessInit() {
+ }
+ 
+ static void SuspendAllThreads() {
+-  // Pulse suspending with lock to ensure threads exit.
+-
+-  const auto CurrentThread = GetCurrentThreadId();
+-  while (true) {
+-    bool AllSuspended = true;
+-    {
+-      // Hold the thread creation mutex so none are created while we're suspending.
+-      std::scoped_lock Lock(ThreadCreationMutex);
+-      for (auto& Thread : Threads) {
+-        bool Self = Thread.first == CurrentThread;
+-        if (Self) {
+-          // Don't suspend self.
+-          continue;
+-        }
+-
+-        auto FrontendData = GetFrontendThreadData(Thread.second);
+-        ULONG SuspendCount {};
+-        RtlWow64SuspendThread(*FrontendData->ThreadHandle, &SuspendCount);
+-
+-        if (SuspendCount != 0) {
+-          // This will wait for the thread to be suspended. Only execute if we know the thread /should/ be suspended.
+-          // SuspendCount may saturate to max, but we don't care here.
+-          CONTEXT TmpContext;
+-          TmpContext.ContextFlags = CONTEXT_CONTROL;
+-          NtGetContextThread(*FrontendData->ThreadHandle, &TmpContext);
+-        } else {
+-          // Wasn't suspended.
+-          AllSuspended = false;
+-        }
++  // FineWine: each round takes the lock, so that no thread is created meanwhile, and gives it back before it waits.
++  FEX::Windows::ExitSuspender Suspender;
++  do {
++    std::scoped_lock Lock(ThreadCreationMutex);
++    Suspender.Reserve(Threads.size());
++    for (auto& [TID, Thread] : Threads) {
++      if (TID != GetCurrentThreadId()) {
++        auto FrontendData = GetFrontendThreadData(Thread);
++        Suspender.Suspend(*FrontendData->ThreadHandle, FrontendData->SuspendedForExit);
+       }
+     }
+-
+-    if (AllSuspended) {
+-      // All threads suspended, free to continue.
+-      break;
+-    }
+-
+-    // Wait a second to let threads catch up.
+-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+-  }
++  } while (Suspender.Wait());
+ }
+ 
+ void BTCpuProcessTerm(HANDLE Handle, BOOL After, ULONG Status) {
+@@ -754,6 +832,9 @@ void BTCpuProcessTerm(HANDLE Handle, BOOL After, ULONG Status) {
+ 
+ void BTCpuThreadInit() {
+   static constexpr size_t DefaultWow64CS {4};
++  // FineWine: until FrontendThreadData brings the real one, so that the thread can be marked from the start.
++  BareCpuArea StartArea;
++  ReplaceCpuArea(&StartArea.Area);
+   std::scoped_lock Lock(ThreadCreationMutex);
+   FEX::Windows::InitCRTThread();
+   auto* Thread = CTX->CreateThread();
+@@ -855,7 +936,14 @@ void BTCpuThreadTerm(HANDLE Thread, LONG ExitCode) {
+   }
+   auto ThreadState = TLS.ThreadState();
+ 
+-  TLS.CpuArea() = nullptr;
++  // FineWine: freeing all of this takes locks too. The thread's own area goes with it.
++  BareCpuArea EndArea;
++  SuspendBlocker Blocker;
++  if (Self) {
++    ReplaceCpuArea(&EndArea.Area);
++  } else {
++    TLS.CpuArea() = nullptr;
++  }
+   delete GetFrontendThreadData(ThreadState);
+ 
+   // GDT and LDT are mirrored, only free one.
+@@ -1029,9 +1117,7 @@ void BTCpuNotifyMemoryDirty(void* Address, SIZE_T Size) {
+ }
+ 
+ void BTCpuNotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot, BOOL After, ULONG Status) {
+-  if (!After) {
+-    ThreadCreationMutex.lock();
+-  } else {
++  if (LockMemoryCall(GetTLS().ThreadState(), After) && After) {
+     // MEM_RESET(_UNDO) ignores the passed permissions.
+     // MEM_RESERVE doesn't actually allow anything to use the memory.
+     const bool WasSuccess = Status == STATUS_SUCCESS;
+@@ -1048,9 +1134,7 @@ void BTCpuNotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot,
+ }
+ 
+ void BTCpuNotifyMemoryProtect(void* Address, SIZE_T Size, ULONG NewProt, BOOL After, ULONG Status) {
+-  if (!After) {
+-    ThreadCreationMutex.lock();
+-  } else {
++  if (LockMemoryCall(GetTLS().ThreadState(), After) && After) {
+     if (!Status) {
+       InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), NewProt);
+     }
+@@ -1060,16 +1144,19 @@ void BTCpuNotifyMemoryProtect(void* Address, SIZE_T Size, ULONG NewProt, BOOL Af
+ 
+ void BTCpuNotifyMemoryFree(void* Address, SIZE_T Size, ULONG FreeType, BOOL After, ULONG Status) {
+   static FEX::Windows::InvalidationTracker::AllocationRange WholeAllocation; // Protected by ThreadCreationMutex.
++  if (!LockMemoryCall(GetTLS().ThreadState(), After)) {
++    return;
++  }
+   if (!After) {
+-    ThreadCreationMutex.lock();
+     WholeAllocation = Size ? FEX::Windows::InvalidationTracker::AllocationRange {} :
+                              InvalidationTracker->QueryAllocationRange(reinterpret_cast<uint64_t>(Address));
+   } else {
++    const auto Whole = std::exchange(WholeAllocation, {});
+     if (!Status) {
+       if (Size) {
+         InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), Size, true);
+-      } else if (WholeAllocation.Size) {
+-        InvalidationTracker->InvalidateAlignedInterval(WholeAllocation.Base, WholeAllocation.Size, true);
++      } else if (Whole.Size) {
++        InvalidationTracker->InvalidateAlignedInterval(Whole.Base, Whole.Size, true);
+       }
+     }
+     ThreadCreationMutex.unlock();
+@@ -1105,6 +1192,7 @@ void BTCpuNotifyReadFile(HANDLE Handle, void* Address, SIZE_T Size, BOOL After,
+   }
+ 
+   // See arm64ec `BTCpu64NotifyReadFile` for why this like this.
++  SuspendBlocker Blocker;
+   if (After && Status == STATUS_SUCCESS &&
+       InvalidationTracker->ReadCanChangeCode(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size))) {
+     std::scoped_lock Lock(ThreadCreationMutex);

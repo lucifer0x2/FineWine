@@ -1,0 +1,28 @@
+ARM64EC: leave threads of other processes alone in ThreadTerm (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+ntdll calls ThreadTerm for every NtTerminateThread, also for a thread of another
+process. FEX then read that thread's CPU area through its TEB, an address of the
+other process. An x64 program that called TerminateThread on a thread of another
+one ended with an access violation, and the thread was only left suspended. There
+is nothing to clean up for such a thread here, so return before it is touched.
+The 32-bit front end does not read the TEB before it knows the thread.
+
+Test: tests/runtime/code-cross-process.c, which does this first.
+
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1469,6 +1469,11 @@
+     return Err;
+   }
+ 
++  if (reinterpret_cast<uint64_t>(Info.ClientId.UniqueProcess) != GetCurrentProcessId()) {
++    // FineWine: a thread of another process has no state here, and its TEB cannot be read.
++    return STATUS_SUCCESS;
++  }
++
+   const auto ThreadTID = reinterpret_cast<uint64_t>(Info.ClientId.UniqueThread);
+   bool Self = ThreadTID == GetCurrentThreadId();
+   if (!Self) {

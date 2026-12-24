@@ -382,22 +382,6 @@ final class AppModel: ObservableObject {
     /// Whether anything is running in any prefix, however it was started.
     var hasRunningPrograms: Bool { !alive.isEmpty || runningCount > 0 }
 
-    /// Closes everything in every prefix, as quitting FineWine does, so that the app (and the
-    /// Wine runtime inside it, which the programs run from) can be replaced by an update.
-    /// Set when the updater quits the app to start the new version: nothing is asked then.
-    var quittingForUpdate = false
-
-    func closeEverythingForUpdate() async {
-        let all = prefixes
-        let service = UncheckedBox(service)
-        await Task.detached(priority: .userInitiated) {
-            let running = all.filter { !service.value.findProcesses($0.directory).isEmpty }
-            if !running.isEmpty { service.value.closeEverything(in: running) }
-        }.value
-        running = [:]
-        alive = []
-    }
-
     /// Starts looking, every few seconds, for which prefixes have processes.
     func watchRunningPrefixes() {
         guard aliveTimer == nil else { return }
@@ -669,9 +653,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// FineWine's own Discord application (its name and icon are what Discord shows).
-    static let builtInDiscordApplicationID = "1572416361274015815"
-
     /// Whether FineWine automatically picks a game's Discord Application ID from Discord's
     /// detectable-applications catalog based on what is currently playing.
     var automaticDiscordApplicationID: Bool {
@@ -684,14 +665,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// The id of the Discord application the activity is filed under: the user's own if they
-    /// entered one in Settings, else FineWine's.
-    var discordApplicationID: String {
-        let custom = customDiscordApplicationID
-        return custom.isEmpty ? Self.builtInDiscordApplicationID : custom
-    }
-
-    /// An application id the user entered instead of FineWine's; empty for FineWine's.
     var customDiscordApplicationID: String {
         get { UserDefaults.standard.string(forKey: Self.discordApplicationKey) ?? "" }
         set {
@@ -761,11 +734,11 @@ final class AppModel: ObservableObject {
 
     /// Works out what is being played now and tells Discord, or clears the activity.
     func refreshDiscord() {
-        guard showsDiscordPresence, !discordApplicationID.isEmpty, !playing.isEmpty else {
+        guard showsDiscordPresence, automaticDiscordApplicationID || !customDiscordApplicationID.isEmpty, !playing.isEmpty else {
             discord.show(game: nil, since: nil, others: 0, applicationID: "")
             activeDiscordApplicationName = nil
             if playing.isEmpty { discordTimer?.invalidate(); discordTimer = nil }
-            if !showsDiscordPresence || discordApplicationID.isEmpty { discordState = .idle }
+            if !showsDiscordPresence || customDiscordApplicationID.isEmpty { discordState = .idle }
             return
         }
         if automaticDiscordApplicationID { ensureDiscordApplicationsLoaded() }
@@ -773,7 +746,7 @@ final class AppModel: ObservableObject {
         let known = prefixes
         let service = UncheckedBox(service)
         let automatic = automaticDiscordApplicationID
-        let fallbackID = discordApplicationID
+        let fallbackID = customDiscordApplicationID
         Task { @MainActor in
             // Which sessions still have something running, and what: a launcher may have
             // started the game and gone.
@@ -812,7 +785,7 @@ final class AppModel: ObservableObject {
                     executableNames: latest.executables,
                     steamAppID: latest.steamAppID
                 )
-                applicationID = matched?.id ?? Self.builtInDiscordApplicationID
+                applicationID = matched?.id ?? ""
                 activeDiscordApplicationName = matched?.name
             } else {
                 applicationID = fallbackID
@@ -1327,7 +1300,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Handles a `finewine://` link from a shortcut app.
+    /// Handles a `finewine-local://` link from a shortcut app.
     func handle(_ url: URL) {
         guard let link = LaunchURL(url: url) else { return }
         reload()

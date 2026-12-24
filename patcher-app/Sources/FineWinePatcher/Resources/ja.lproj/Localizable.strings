@@ -6,7 +6,6 @@
 "app.title" = "FineWine パッチャー";
 "app.subtitle" = "Apple シリコン (Apple Silicon) 上で『アークナイツ：エンドフィールド』を快適に動作させるため、最適化パッチを適用した CrossOver %1$@ を作成します。";
 "app.unofficial_disclaimer" = "非公式ソフトウェア — CodeWeavers、GRYPHLINE/鷹角網絡 (Hypergryph)、Tencent、Apple との提携はありません。正規ライセンスの CrossOver %1$@ およびゲームクライアントが必要です。";
-"app.telemetry_notice" = "使用状況の統計が自動送信されることはありません。パッチ適用や自動セットアップの完了後、完全な匿名レポート内容を確認した上で送信するかどうかを選択できます。";
 "app.licenses" = "オープンソースライセンス…";
 "app.buy_crossover" = "CrossOver を購入…";
 "app.language" = "言語 (Language)";

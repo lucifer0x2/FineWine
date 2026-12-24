@@ -1,0 +1,28 @@
+From: FineWine
+Subject: [PATCH] server: Keep Mach ports that arrive for a thread of another process.
+
+A new process sends the server two Mach ports, and all processes send to the
+same port of the server. While the server looked for the ports of one process
+it threw away those of another that had come first. When that one asked for
+them the server waited for a message that had been read already, for ever, and
+with it every program of the prefix. Four programs started at once without a
+running server hung in 7 of 18 tries.
+
+Keep them with the thread that they are for, as with ports that arrive early
+for the same process.
+
+Generated-by: LLM
+---
+diff --git a/server/mach.c b/server/mach.c
+--- a/server/mach.c
++++ b/server/mach.c
+@@ -201,7 +201,8 @@
+     if (msg.header.msgh_size != offsetof(typeof(msg), trailer)) return 0;
+     if (!MACH_PORT_VALID(port = msg.header.msgh_remote_port)) return 0;
+ 
+-    if (!(thread = get_thread_from_id( msg.tid )) || thread->process != process || thread->state == TERMINATED)
++    /* All processes send to the same port, so this may be for a thread of another one. It asks for it later. */
++    if (!(thread = get_thread_from_id( msg.tid )) || thread->state == TERMINATED)
+     {
+         if (debug_level) fprintf( stderr, "%04x: *port* %d <- %d bad thread id\n", msg.tid, msg.handle, port );
+         mach_port_deallocate( mach_task_self(), port );

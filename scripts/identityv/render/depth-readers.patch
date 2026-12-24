@@ -1,0 +1,84 @@
+dxmt: who reads a depth buffer gets what was there (FineWine)
+
+- A clear became the load action of the next pass even if a shader of that pass samples
+  the depth buffer. A load action clears the tile, not the memory, so the shader read the
+  depth from before the clear. Such a clear stays a pass of its own.
+- A pass that only reads depth did not store it if a clear followed later. A copy or
+  another reader between the two could lose it. Only a pass that writes depth may leave
+  the store out: every reader waits for it, so none can lie in between.
+
+Tests: tests/runtime/d3d11-depth-passes.c.
+
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 0a54099..20cfbd9 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -4585,6 +4585,7 @@ public:
+         auto pool = WMT::MakeAutoreleasePool();
+         uint32_t dsv_planar_flags = DepthStencilPlanarFlags(dsv.PixelFormat);
+         auto& info = *ctx.startRenderPass(dsv_planar_flags, dsv.ReadOnlyFlags, rtvs.size(), *encoder_argbuf_size.get());
++        info.dsv_texture = dsv.Texture.ptr();
+ 
+         for (auto &rtv : rtvs.span()) {
+           if (rtv.PixelFormat == WMTPixelFormatInvalid) {
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 9414563..a662c21 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -378,6 +378,10 @@ ArgumentEncodingContext::encodeShaderResources(
+               access<stage>(srv.texture, viewIdChecked, ResourceAccess::Read).gpuResourceID;
+           encoded_buffer[arg.StructurePtrOffset + 1] = TextureMetadata(srv.texture->arrayLength(viewIdChecked), 0);
+           makeResident<stage, kind>(srv.texture.ptr(), viewIdChecked);
++          if constexpr (stage != PipelineStage::Compute) {
++            if (auto pass = currentRenderEncoder(); unlikely(srv.texture.ptr() == pass->dsv_texture))
++              pass->dsv_sampled = true;
++          }
+         } else {
+           encoded_buffer[arg.StructurePtrOffset] = 0;
+           encoded_buffer[arg.StructurePtrOffset + 1] = 0;
+@@ -1345,6 +1349,10 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
+       if (render->render_target_array_length != clear->array_length)
+         break;
+ 
++      // FineWine: a shader that samples the depth buffer reads it from memory. A clear in the load action is not there yet.
++      if (clear->clear_dsv && render->dsv_sampled)
++        break;
++
+       if (clear->clear_dsv) {
+         if (auto depth_attachment = isClearDepthSignatureMatched(clear, render)) {
+           if (depth_attachment->load_action == WMTLoadActionLoad) {
+@@ -1394,9 +1402,11 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
+ 
+       // DontCare can be used because it's going to be cleared anyway
+       // just keep in mind DontCare != DontStore
+-      if (clear->clear_dsv & 1 && render->depth.attachment == clear->attachment)
++      // FineWine: a pass that only reads a plane keeps it. Other readers may lie between it and the clear, like a copy, and a
++      // pass that wrote the plane may still join it. Behind a pass that writes there is none: they wait for it.
++      if (clear->clear_dsv & ~render->dsv_readonly_flags & 1 && render->depth.attachment == clear->attachment)
+         render->depth.store_action = WMTStoreActionDontCare;
+-      if (clear->clear_dsv & 2 && render->stencil.attachment == clear->attachment)
++      if (clear->clear_dsv & ~render->dsv_readonly_flags & 2 && render->stencil.attachment == clear->attachment)
+         render->stencil.store_action = WMTStoreActionDontCare;
+     }
+     if (former->type == EncoderType::Render && latter->type == EncoderType::Resolve) {
+@@ -1440,6 +1450,7 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
+       r1->stencil.load_action = r0->stencil.load_action;
+       r1->stencil.clear_stencil = r0->stencil.clear_stencil;
+       r1->stencil.store_action = r0->stencil.store_action;
++      r1->dsv_sampled |= r0->dsv_sampled;
+ 
+       if ((void *)r0->cmd_tail != &r0->cmd_head) {
+         r0->cmd_tail->next.set(r1->cmd_head.next.get());
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index 63e23a5..61e65c8 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -209,6 +209,8 @@ struct RenderEncoderData : EncoderData {
+   void *allocated_argbuf_mapping;
+   uint8_t dsv_planar_flags;
+   uint8_t dsv_readonly_flags;
++  bool dsv_sampled = false;   // FineWine: a shader also has the depth buffer as a resource, which needs a read-only view.
++  const Texture *dsv_texture = nullptr;
+   uint8_t render_target_count;
+   bool use_visibility_result = 0;
+   bool use_tessellation = 0;

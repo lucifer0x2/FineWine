@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Terrain · ON vs SUPER</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #101412; color: #edf1eb; font: 15px system-ui; }
+  main { width: min(95vw, 146vh, 1920px); margin: 4vh auto; }
+  header, footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: clamp(18px, 2.3vw, 27px); letter-spacing: -.04em; margin: 0; font-weight: 550; }
+  nav { display: flex; padding: 4px; border-radius: 12px; background: #29312c; }
+  button { color: inherit; background: transparent; border: none; padding: 7px 15px; border-radius: 9px; font: inherit; cursor: pointer; }
+  button[aria-pressed=true] { color: #17211c; background: #ccedc2; }
+  figure { margin: 18px 0; position: relative; aspect-ratio: 16/9; border-radius: 16px; overflow: hidden; --split: 50%; }
+  img, input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; }
+  #on { clip-path: inset(0 calc(100% - var(--split)) 0 0); }
+  b { position: absolute; top: 14px; padding: 6px 12px; border-radius: 8px; background: #111b; font-size: 12px; letter-spacing: .08em; }
+  #divider { position: absolute; top: 0; bottom: 0; left: var(--split); width: 2px; background: white; box-shadow: 0 0 7px #111; }
+  #divider::after { content: '‹  ›'; position: absolute; white-space: pre; top: 50%; left: 50%; transform: translate(-50%,-50%); font: bold 20px system-ui; color: #18241a; padding: 6px 9px 9px; background: white; border-radius: 22px; }
+  input { opacity: 0; cursor: ew-resize; touch-action: pan-y; }
+  figure:focus-within { outline: 2px solid #ccedc2; outline-offset: 3px; }
+  footer { font-size: 13px; color: #acb8ae; }
+</style>
+<main>
+  <header>
+    <h1>Terrain · Graphics comparison</h1>
+    <nav aria-label="Camera">
+      <button data-pose="view" aria-pressed="true">Wide</button>
+      <button data-pose="detail" aria-pressed="false">Close-up</button>
+    </nav>
+  </header>
+  <figure>
+    <img id="super" src="view-super.png" alt="Graphics Super">
+    <img id="on" src="view-on.png" alt="Graphics On">
+    <b style="left:14px">ON</b><b style="right:14px">SUPER</b>
+    <div id="divider"></div>
+    <input type="range" min="0" max="100" value="50" aria-label="Percentage of Graphics On visible">
+  </figure>
+  <footer><span>Drag the divider or use the arrow keys.</span><span>Cinematic 4× · 1920 × 1080 · Frame 30</span></footer>
+</main>
+<script>
+  const slider = document.querySelector('input');
+  slider.oninput = () => {
+    slider.parentElement.style.setProperty('--split', slider.value + '%');
+    const labels = document.querySelectorAll('b');
+    labels[0].hidden = slider.value < 15;
+    labels[1].hidden = slider.value > 80;
+  };
+  slider.oninput();
+  const buttons = document.querySelectorAll('button');
+  for (const button of buttons) {
+    button.onclick = () => {
+      for (const item of buttons) item.setAttribute('aria-pressed', String(button === item));
+      for (const image of document.images) image.src = button.dataset.pose + '-' + image.id + '.png';
+    };
+  }
+</script>
+</html>

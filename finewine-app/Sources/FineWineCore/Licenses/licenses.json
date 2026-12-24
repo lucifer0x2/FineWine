@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "lockSHA256": "890e13bad802bbf986cef7c70c31462e2482f88985bebb97513502acbcca8c8a",
+  "lockSHA256": "9548c1c9b04bf1df363496ee1145bc27d6f57be870905da3eae80a24ce8f0713",
   "finewineCommit": "f02c9c6",
   "projects": [
     {
@@ -8,7 +8,7 @@
       "name": "FineWine",
       "group": "app",
       "license": "GPL-3.0-or-later",
-      "homepage": "https://github.com/stoicswe/FineWine",
+      "homepage": "https://github.com/lucifer0x2/FineWine",
       "note": "The app, its runtime patches, build scripts and runtime-extras. The app uses no Swift packages besides Apple's own frameworks.",
       "files": [
         {

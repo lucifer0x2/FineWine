@@ -1,0 +1,436 @@
+IR: scalar SSE without an insert where the upper part is known to be zero (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+ADDSS and its like keep the upper part of their first operand. A scalar ARM
+operation clears it, so without FEAT_AFP the result is inserted into the old
+register: one more instruction, and two more cycles for whatever waits for it.
+
+Most values come from MOVSS, MOVSD or XORPS and have zeros up there. A new pass
+follows that over all blocks of a function and marks the operations whose first
+operand is known to be zero above the scalar. Those become one ARM instruction.
+
+The pass knows nothing about an entry point and assumes nothing about dead
+values or calling conventions, so every guest register holds the same bits as
+before after every instruction, also in an exception. It does not run with AFP.
+
+Tests: tests/runtime/sse-scalar.c, 24 operations on all pairs of special values
+(NaN payloads, denormals, signed zeros, all settings of FTZ and DAZ) in 14
+situations. The results are the same as without the patch.
+
+diff --git a/FEXCore/Source/CMakeLists.txt b/FEXCore/Source/CMakeLists.txt
+index 61385d2..836ce10 100644
+--- a/FEXCore/Source/CMakeLists.txt
++++ b/FEXCore/Source/CMakeLists.txt
+@@ -66,6 +66,7 @@ set(SRCS
+   Interface/IR/Passes/IRDumperPass.cpp
+   Interface/IR/Passes/IRValidation.cpp
+   Interface/IR/Passes/RedundantFlagCalculationElimination.cpp
++  Interface/IR/Passes/ScalarUpperZero.cpp
+   Interface/IR/Passes/RegisterAllocationPass.cpp
+   Interface/IR/Passes/x87StackOptimizationPass.cpp
+   Utils/LongJump.cpp
+diff --git a/FEXCore/Source/Interface/Core/JIT/VectorOps.cpp b/FEXCore/Source/Interface/Core/JIT/VectorOps.cpp
+index a88beab..f626682 100644
+--- a/FEXCore/Source/Interface/Core/JIT/VectorOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/VectorOps.cpp
+@@ -297,7 +297,12 @@ void Arm64JITCore::VFScalarOperation(IR::OpSize OpSize, IR::OpSize ElementSize,
+                                      ARMEmitter::VRegister Dst, ARMEmitter::VRegister Vector1, ARMEmitter::VRegister Vector2) {
+   const auto Is256Bit = OpSize == IR::OpSize::i256Bit;
+   LOGMAN_THROW_A_FMT(!Is256Bit || HostSupportsSVE256, "Need SVE256 support in order to use {} with 256-bit operation", __func__);
+-  LOGMAN_THROW_A_FMT(Is256Bit || !ZeroUpperBits, "128-bit operation doesn't support ZeroUpperBits in {}", __func__);
++  if (!Is256Bit && ZeroUpperBits) {
++    // FineWine: the upper bits of Vector1 are known to be zero (see ScalarUpperZero.cpp), and a scalar operation clears them.
++    LOGMAN_THROW_A_FMT(!HostSupportsAFP, "Scalar operations insert with AFP in {}", __func__);
++    ScalarEmit(Dst, Vector1, Vector2);
++    return;
++  }
+ 
+   // Bit of a tricky detail.
+   // The upper bits of the destination comes from Vector1.
+@@ -371,7 +376,12 @@ void Arm64JITCore::VFScalarUnaryOperation(IR::OpSize OpSize, IR::OpSize ElementS
+                                           std::variant<ARMEmitter::VRegister, ARMEmitter::Register> Vector2) {
+   const auto Is256Bit = OpSize == IR::OpSize::i256Bit;
+   LOGMAN_THROW_A_FMT(!Is256Bit || HostSupportsSVE256, "Need SVE256 support in order to use {} with 256-bit operation", __func__);
+-  LOGMAN_THROW_A_FMT(Is256Bit || !ZeroUpperBits, "128-bit operation doesn't support ZeroUpperBits in {}", __func__);
++  if (!Is256Bit && ZeroUpperBits) {
++    // FineWine: as in VFScalarOperation
++    LOGMAN_THROW_A_FMT(!HostSupportsAFP, "Scalar operations insert with AFP in {}", __func__);
++    ScalarEmit(Dst, Vector2);
++    return;
++  }
+ 
+   LOGMAN_THROW_A_FMT(ElementSize == IR::OpSize::i16Bit || ElementSize == IR::OpSize::i32Bit || ElementSize == IR::OpSize::i64Bit, "Invalid "
+                                                                                                                                   "size");
+diff --git a/FEXCore/Source/Interface/IR/IR.json b/FEXCore/Source/Interface/IR/IR.json
+index f810b92..643ed26 100644
+--- a/FEXCore/Source/Interface/IR/IR.json
++++ b/FEXCore/Source/Interface/IR/IR.json
+@@ -1665,6 +1665,7 @@
+         "Desc": ["Does a scalar 'add' between Vector1 and Vector2.",
+                  "Inserting the result in to the lower element of Vector1 and returning the results.",
+                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
++                 "In a 128-bit wide operation ZeroUpperBits tells that Vector1 is zero above the element (ScalarUpperZero.cpp).",
+                  "For 128-bit operation this matches SSE insert semantics.",
+                  "For 256-bit operation with ZeroUpperBits, this matches AVX insert semantics."
+                 ],
+@@ -1675,6 +1676,7 @@
+         "Desc": ["Does a scalar 'sub' between Vector1 and Vector2.",
+                  "Inserting the result in to the lower element of Vector1 and returning the results.",
+                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
++                 "In a 128-bit wide operation ZeroUpperBits tells that Vector1 is zero above the element (ScalarUpperZero.cpp).",
+                  "For 128-bit operation this matches SSE insert semantics.",
+                  "For 256-bit operation with ZeroUpperBits, this matches AVX insert semantics."
+                 ],
+@@ -1685,6 +1687,7 @@
+         "Desc": ["Does a scalar 'mul' between Vector1 and Vector2.",
+                  "Inserting the result in to the lower element of Vector1 and returning the results.",
+                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
++                 "In a 128-bit wide operation ZeroUpperBits tells that Vector1 is zero above the element (ScalarUpperZero.cpp).",
+                  "For 128-bit operation this matches SSE insert semantics.",
+                  "For 256-bit operation with ZeroUpperBits, this matches AVX insert semantics."
+                 ],
+@@ -1695,6 +1698,7 @@
+         "Desc": ["Does a scalar 'div' between Vector1 and Vector2.",
+                  "Inserting the result in to the lower element of Vector1 and returning the results.",
+                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
++                 "In a 128-bit wide operation ZeroUpperBits tells that Vector1 is zero above the element (ScalarUpperZero.cpp).",
+                  "For 128-bit operation this matches SSE insert semantics.",
+                  "For 256-bit operation with ZeroUpperBits, this matches AVX insert semantics."
+                 ],
+@@ -1705,6 +1709,7 @@
+         "Desc": ["Does a scalar 'min' between Vector1 and Vector2.",
+                  "Inserting the result in to the lower element of Vector1 and returning the results.",
+                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
++                 "In a 128-bit wide operation ZeroUpperBits tells that Vector1 is zero above the element (ScalarUpperZero.cpp).",
+                  "For 128-bit operation this matches SSE insert semantics.",
+                  "For 256-bit operation with ZeroUpperBits, this matches AVX insert semantics.",
+                  "Additionally matches x86 zero and NaN semantics",
+@@ -1719,6 +1724,7 @@
+         "Desc": ["Does a scalar 'max' between Vector1 and Vector2.",
+                  "Inserting the result in to the lower element of Vector1 and returning the results.",
+                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
++                 "In a 128-bit wide operation ZeroUpperBits tells that Vector1 is zero above the element (ScalarUpperZero.cpp).",
+                  "For 128-bit operation this matches SSE insert semantics.",
+                  "For 256-bit operation with ZeroUpperBits, this matches AVX insert semantics.",
+                  "Additionally matches x86 zero and NaN semantics",
+@@ -1733,6 +1739,7 @@
+         "Desc": ["Does a scalar 'sqrt' on Vector2, inserting in to Vector1 and storing in to the destination.",
+                  "Inserting the result in to the lower element of Vector1 and returning the results.",
+                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
++                 "In a 128-bit wide operation ZeroUpperBits tells that Vector1 is zero above the element (ScalarUpperZero.cpp).",
+                  "For 128-bit operation this matches SSE insert semantics.",
+                  "For 256-bit operation with ZeroUpperBits, this matches AVX insert semantics."
+                 ],
+@@ -1743,6 +1750,7 @@
+         "Desc": ["Does a scalar 'rsqrt' on Vector2, inserting in to Vector1 and storing in to the destination.",
+                  "Inserting the result in to the lower element of Vector1 and returning the results.",
+                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
++                 "In a 128-bit wide operation ZeroUpperBits tells that Vector1 is zero above the element (ScalarUpperZero.cpp).",
+                  "For 128-bit operation this matches SSE insert semantics.",
+                  "For 256-bit operation with ZeroUpperBits, this matches AVX insert semantics."
+                 ],
+@@ -1753,6 +1761,7 @@
+         "Desc": ["Does a scalar 'recip' on Vector2, inserting in to Vector1 and storing in to the destination.",
+                  "Inserting the result in to the lower element of Vector1 and returning the results.",
+                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
++                 "In a 128-bit wide operation ZeroUpperBits tells that Vector1 is zero above the element (ScalarUpperZero.cpp).",
+                  "For 128-bit operation this matches SSE insert semantics.",
+                  "For 256-bit operation with ZeroUpperBits, this matches AVX insert semantics."
+                 ],
+@@ -1763,6 +1772,7 @@
+         "Desc": ["Does a scalar 'cvt' between Vector1 and Vector2.",
+                  "Inserting the result in to the lower element of Vector1 and returning the results.",
+                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
++                 "In a 128-bit wide operation ZeroUpperBits tells that Vector1 is zero above the element (ScalarUpperZero.cpp).",
+                  "For 128-bit operation this matches SSE insert semantics.",
+                  "For 256-bit operation with ZeroUpperBits, this matches AVX insert semantics."
+                 ],
+@@ -1785,6 +1795,7 @@
+         "Desc": ["Does a scalar 'cvt' between Vector1 and GPR.",
+                  "Inserting the result in to the lower element of Vector1 and returning the results.",
+                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
++                 "In a 128-bit wide operation ZeroUpperBits tells that Vector is zero above the element (ScalarUpperZero.cpp).",
+                  "For 128-bit operation this matches SSE insert semantics.",
+                  "For 256-bit operation with ZeroUpperBits, this matches AVX insert semantics."
+                 ],
+@@ -1796,6 +1807,7 @@
+                  "Rounding mode determined by argument",
+                  "Inserting the result in to the lower element of Vector1 and returning the results.",
+                  "If ZeroUpperBits is set then in a 256-bit wide operation it will zero the upper 128-bits of the destination.",
++                 "In a 128-bit wide operation ZeroUpperBits tells that Vector1 is zero above the element (ScalarUpperZero.cpp).",
+                  "For 128-bit operation this matches SSE insert semantics.",
+                  "For 256-bit operation with ZeroUpperBits, this matches AVX insert semantics."
+                 ],
+diff --git a/FEXCore/Source/Interface/IR/PassManager.cpp b/FEXCore/Source/Interface/IR/PassManager.cpp
+index 5d3bcec..6e53b71 100644
+--- a/FEXCore/Source/Interface/IR/PassManager.cpp
++++ b/FEXCore/Source/Interface/IR/PassManager.cpp
+@@ -75,6 +75,9 @@ void PassManager::AddDefaultPasses(Context::ContextImpl* ctx) {
+   if (!DisablePasses()) {
+     InsertPass(CreateX87StackOptimizationPass(ctx->HostFeatures, ctx->Config.Is64BitMode ? IR::OpSize::i64Bit : IR::OpSize::i32Bit));
+     InsertPass(CreateDeadFlagCalculationEliminination());
++    if (!ctx->HostFeatures.SupportsAFP && !ctx->HostFeatures.SupportsSVE256()) {
++      InsertPass(CreateScalarUpperZero());
++    }
+   }
+ 
+   InsertPass(IR::CreateRegisterAllocationPass(&ctx->CPUID), "RA");
+diff --git a/FEXCore/Source/Interface/IR/Passes.h b/FEXCore/Source/Interface/IR/Passes.h
+index 213967a..20819bf 100644
+--- a/FEXCore/Source/Interface/IR/Passes.h
++++ b/FEXCore/Source/Interface/IR/Passes.h
+@@ -12,6 +12,7 @@ namespace FEXCore::IR {
+ class Pass;
+ 
+ fextl::unique_ptr<Pass> CreateDeadFlagCalculationEliminination();
++fextl::unique_ptr<Pass> CreateScalarUpperZero();
+ fextl::unique_ptr<Pass> CreateRegisterAllocationPass(const CPUIDEmu* CPUID);
+ fextl::unique_ptr<Pass> CreateX87StackOptimizationPass(const HostFeatures&, OpSize GPROpSize);
+ 
+diff --git a/FEXCore/Source/Interface/IR/Passes/ScalarUpperZero.cpp b/FEXCore/Source/Interface/IR/Passes/ScalarUpperZero.cpp
+new file mode 100644
+index 0000000..f374336
+--- /dev/null
++++ b/FEXCore/Source/Interface/IR/Passes/ScalarUpperZero.cpp
+@@ -0,0 +1,240 @@
++// SPDX-License-Identifier: MIT
++/*
++$info$
++tags: ir|opts
++desc: FineWine: finds scalar SSE operations whose destination has nothing but zeros above the scalar
++$end_info$
++*/
++
++#include "Interface/IR/IR.h"
++#include "Interface/IR/IREmitter.h"
++#include "Interface/IR/PassManager.h"
++#include "Interface/IR/Passes.h"
++#include "Interface/IR/RegisterAllocationData.h"
++
++#include <FEXCore/Core/CoreState.h>
++#include <FEXCore/IR/IR.h>
++#include <FEXCore/Utils/Profiler.h>
++#include <FEXCore/fextl/vector.h>
++
++#include <array>
++
++// A scalar SSE operation such as ADDSS keeps the upper part of its first operand. A scalar ARM operation clears it.
++// Without FEAT_AFP that costs an extra insert for each of them, which also makes the next operation wait two more
++// cycles. But compilers mostly work on values that came from MOVSS or MOVSD out of memory or from XORPS, and those
++// have zeros up there already. Then the plain ARM operation gives exactly the x86 result.
++//
++// This pass follows, over all blocks of a function, which registers are known to hold zeros above bit 32 or 64. At an
++// entry point nothing is known. It sets ZeroUpperBits on the 128-bit operations where the first operand is known to
++// have a zero upper part. Nothing is assumed about values that are dead or about calling conventions, so the guest's
++// registers hold the same bits as before after every instruction.
++namespace FEXCore::IR {
++namespace {
++  // What is known to be zero.
++  constexpr uint8_t ZERO_FROM_64 = 1; // bits 64 to 127
++  constexpr uint8_t ZERO_FROM_32 = 2; // bits 32 to 63
++  constexpr uint8_t ZERO_ABOVE_32 = ZERO_FROM_64 | ZERO_FROM_32;
++
++  using RegisterFacts = std::array<uint8_t, Core::CPUState::NUM_XMMS>;
++
++  struct BlockFacts {
++    RegisterFacts In;
++    Ref Node;
++    std::array<uint32_t, 2> Successors;
++    uint8_t NumSuccessors;
++    bool InWorklist;
++  };
++
++  uint8_t ZeroAbove(OpSize Size) {
++    return Size == OpSize::i32Bit ? ZERO_ABOVE_32 : Size == OpSize::i64Bit ? ZERO_FROM_64 : 0;
++  }
++} // namespace
++
++class ScalarUpperZero final : public Pass {
++public:
++  void Run(IREmitter* IREmit) override;
++
++private:
++  static bool IsScalarInsert(const IROp_Header* IROp);
++  static bool* ZeroUpperBitsOf(IROp_Header* IROp);
++  void ProcessBlock(const IRListView& IR, const BlockFacts& Block, RegisterFacts* Registers, bool Rewrite);
++  uint8_t FactsOf(const IRListView& IR, const OrderedNodeWrapper& Arg) const {
++    return Values[IR.GetID(IR.GetNode(Arg)).Value];
++  }
++
++  // Facts of each SSA value. Values never cross blocks.
++  fextl::vector<uint8_t> Values;
++  fextl::vector<BlockFacts> Blocks;
++  fextl::vector<uint32_t> Worklist;
++};
++
++bool ScalarUpperZero::IsScalarInsert(const IROp_Header* IROp) {
++  switch (IROp->Op) {
++  case OP_VFADDSCALARINSERT:
++  case OP_VFSUBSCALARINSERT:
++  case OP_VFMULSCALARINSERT:
++  case OP_VFDIVSCALARINSERT:
++  case OP_VFMINSCALARINSERT:
++  case OP_VFMAXSCALARINSERT:
++  case OP_VFSQRTSCALARINSERT:
++  case OP_VFRSQRTSCALARINSERT:
++  case OP_VFRECPSCALARINSERT:
++  case OP_VFTOFSCALARINSERT:
++  case OP_VSTOFGPRINSERT:
++  case OP_VFTOISCALARINSERT: return IROp->Size == OpSize::i128Bit;
++  default: return false;
++  }
++}
++
++bool* ScalarUpperZero::ZeroUpperBitsOf(IROp_Header* IROp) {
++  switch (IROp->Op) {
++  case OP_VFADDSCALARINSERT: return &IROp->CW<IROp_VFAddScalarInsert>()->ZeroUpperBits;
++  case OP_VFSUBSCALARINSERT: return &IROp->CW<IROp_VFSubScalarInsert>()->ZeroUpperBits;
++  case OP_VFMULSCALARINSERT: return &IROp->CW<IROp_VFMulScalarInsert>()->ZeroUpperBits;
++  case OP_VFDIVSCALARINSERT: return &IROp->CW<IROp_VFDivScalarInsert>()->ZeroUpperBits;
++  case OP_VFMINSCALARINSERT: return &IROp->CW<IROp_VFMinScalarInsert>()->ZeroUpperBits;
++  case OP_VFMAXSCALARINSERT: return &IROp->CW<IROp_VFMaxScalarInsert>()->ZeroUpperBits;
++  case OP_VFSQRTSCALARINSERT: return &IROp->CW<IROp_VFSqrtScalarInsert>()->ZeroUpperBits;
++  case OP_VFRSQRTSCALARINSERT: return &IROp->CW<IROp_VFRSqrtScalarInsert>()->ZeroUpperBits;
++  case OP_VFRECPSCALARINSERT: return &IROp->CW<IROp_VFRecpScalarInsert>()->ZeroUpperBits;
++  case OP_VFTOFSCALARINSERT: return &IROp->CW<IROp_VFToFScalarInsert>()->ZeroUpperBits;
++  case OP_VSTOFGPRINSERT: return &IROp->CW<IROp_VSToFGPRInsert>()->ZeroUpperBits;
++  case OP_VFTOISCALARINSERT: return &IROp->CW<IROp_VFToIScalarInsert>()->ZeroUpperBits;
++  default: FEX_UNREACHABLE;
++  }
++}
++
++// Turns what is known about the registers at the start of a block into what is known at its end.
++void ScalarUpperZero::ProcessBlock(const IRListView& IR, const BlockFacts& Block, RegisterFacts* Registers, bool Rewrite) {
++  for (auto [Node, IROp] : IR.GetCode(Block.Node)) {
++    uint8_t Known = 0;
++
++    switch (IROp->Op) {
++    case OP_LOADREGISTER: {
++      const auto Op = IROp->C<IROp_LoadRegister>();
++      if (Op->Class == RegClass::FPR) {
++        Known = (*Registers)[Op->Reg];
++      }
++      break;
++    }
++    case OP_STOREREGISTER: {
++      const PhysicalRegister Reg(Node);
++      if (Reg.AsRegClass() == RegClass::FPRFixed) {
++        (*Registers)[Reg.Reg] = FactsOf(IR, IROp->Args[0]);
++      }
++      break;
++    }
++    case OP_THUNK:
++      // Native code may have changed any register.
++      Registers->fill(0);
++      break;
++    case OP_LOADMEM:
++      // A load of a part of a vector register clears the rest of it.
++      Known = IROp->C<IROp_LoadMem>()->Class == RegClass::FPR ? ZeroAbove(IROp->Size) : 0;
++      break;
++    case OP_LOADMEMTSO: Known = IROp->C<IROp_LoadMemTSO>()->Class == RegClass::FPR ? ZeroAbove(IROp->Size) : 0; break;
++    case OP_VMOV: Known = ZeroAbove(IROp->Size) | FactsOf(IR, IROp->Args[0]); break;
++    case OP_LOADNAMEDVECTORCONSTANT:
++      Known = IROp->C<IROp_LoadNamedVectorConstant>()->Constant == NamedVectorConstant::NAMED_VECTOR_ZERO ? ZERO_ABOVE_32 : 0;
++      break;
++    case OP_VAND: Known = FactsOf(IR, IROp->Args[0]) | FactsOf(IR, IROp->Args[1]); break;
++    case OP_VOR:
++    case OP_VXOR: Known = FactsOf(IR, IROp->Args[0]) & FactsOf(IR, IROp->Args[1]); break;
++    default:
++      if (IsScalarInsert(IROp)) {
++        // The result has the upper part of the first operand, above ElementSize.
++        const uint8_t Upper = FactsOf(IR, IROp->Args[0]);
++        const uint8_t Needed = ZeroAbove(IROp->ElementSize);
++        Known = Upper & Needed;
++        if (Rewrite && Needed && Known == Needed) {
++          *ZeroUpperBitsOf(IROp) = true;
++        }
++      }
++      break;
++    }
++
++    Values[IR.GetID(Node).Value] = Known;
++  }
++}
++
++void ScalarUpperZero::Run(IREmitter* IREmit) {
++  FEXCORE_PROFILE_SCOPED("PassManager::ScalarUpperZero");
++
++  auto IR = IREmit->ViewIR();
++  bool HasScalar = false;
++  Blocks.clear();
++  Blocks.resize(IR.GetHeader()->BlockCount);
++
++  for (auto [BlockNode, BlockHeader] : IR.GetBlocks()) {
++    const auto Block = BlockHeader->C<IROp_CodeBlock>();
++    auto& Info = Blocks[Block->ID];
++    Info.Node = BlockNode;
++    // Everything is taken as known until a way into the block says otherwise, or loops would never keep a fact.
++    Info.In.fill(Block->EntryPoint ? 0 : ZERO_ABOVE_32);
++
++    auto CodeLast = IR.at(Block->Last);
++    --CodeLast;
++    auto [ExitNode, ExitOp] = CodeLast();
++    if (ExitOp->Op == OP_CONDJUMP) {
++      const auto Op = ExitOp->C<IROp_CondJump>();
++      Info.Successors = {IR.GetOp<IROp_CodeBlock>(Op->TrueBlock)->ID, IR.GetOp<IROp_CodeBlock>(Op->FalseBlock)->ID};
++      Info.NumSuccessors = 2;
++    } else if (ExitOp->Op == OP_JUMP) {
++      Info.Successors[0] = IR.GetOp<IROp_CodeBlock>(ExitOp->Args[0])->ID;
++      Info.NumSuccessors = 1;
++    }
++
++    for (auto [Node, IROp] : IR.GetCode(BlockNode)) {
++      HasScalar |= IsScalarInsert(IROp);
++    }
++  }
++
++  if (!HasScalar) {
++    return;
++  }
++
++  Values.assign(IR.GetSSACount(), 0);
++  Worklist.clear();
++  for (uint32_t ID = Blocks.size(); ID-- > 0;) {
++    Blocks[ID].InWorklist = true;
++    Worklist.push_back(ID);
++  }
++
++  // The first block is entered from outside even if it isn't marked.
++  auto [FirstNode, FirstHeader] = *IR.GetBlocks().begin();
++  Blocks[FirstHeader->C<IROp_CodeBlock>()->ID].In.fill(0);
++
++  while (!Worklist.empty()) {
++    auto& Block = Blocks[Worklist.back()];
++    Worklist.pop_back();
++    Block.InWorklist = false;
++
++    auto Registers = Block.In;
++    ProcessBlock(IR, Block, &Registers, false);
++
++    for (uint32_t i = 0; i < Block.NumSuccessors; ++i) {
++      auto& Next = Blocks[Block.Successors[i]];
++      bool Changed = false;
++      for (size_t Reg = 0; Reg < Registers.size(); ++Reg) {
++        const uint8_t In = Next.In[Reg] & Registers[Reg];
++        Changed |= In != Next.In[Reg];
++        Next.In[Reg] = In;
++      }
++      if (Changed && !Next.InWorklist) {
++        Next.InWorklist = true;
++        Worklist.push_back(Block.Successors[i]);
++      }
++    }
++  }
++
++  for (const auto& Block : Blocks) {
++    auto Registers = Block.In;
++    ProcessBlock(IR, Block, &Registers, true);
++  }
++}
++
++fextl::unique_ptr<Pass> CreateScalarUpperZero() {
++  return fextl::make_unique<ScalarUpperZero>();
++}
++
++} // namespace FEXCore::IR

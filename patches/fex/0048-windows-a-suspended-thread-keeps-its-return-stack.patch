@@ -1,0 +1,48 @@
+Windows: a suspended thread keeps its place in the return stack (FineWine)
+
+Local patch. FEX does not accept AI-written code: do not send upstream.
+
+A thread that stops for a suspend request goes on through the dispatcher, which
+loads the pointer into the call-return stack from the thread's state. That was
+the one of the last exit from translated code. No result is wrong, because each
+entry is compared with the return address, but the returns after a suspension
+missed their entries. Only the path for reads of mixed pages stored the pointer.
+Store it for every suspend request.
+
+Tests: tests/runtime/suspend-spin.c, returns.c and loop-suspend.c still pass. The
+gain was not measured.
+
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 91a0832..4b20996 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1066,6 +1066,8 @@ bool ResetToConsistentStateImpl(const ThreadCPUArea CPUArea, EXCEPTION_RECORD* E
+   static constexpr uint32_t SuspendTrapMagic {0xD4395FC0}; // brk #0xCAFE
+   if (Exception->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION && *reinterpret_cast<uint32_t*>(NativeContext->Pc) == SuspendTrapMagic) {
+     Exception::ReconstructThreadState(Thread, *NativeContext);
++    // FineWine: the thread comes back through the dispatcher, which loads the call-return stack's pointer from here.
++    Thread->CurrentFrame->State.callret_sp = NativeContext->X17;
+     if (const auto Pending = std::exchange(Thread->CurrentFrame->MixedReadPending, 0u)) {
+       if (Pending >= 2 && !*CPUArea.Area->SuspendDoorbell) {
+         // Keep the address reserved so a stale translation on another thread
+@@ -1081,7 +1083,6 @@ bool ResetToConsistentStateImpl(const ThreadCPUArea CPUArea, EXCEPTION_RECORD* E
+       }
+       if (!*CPUArea.Area->SuspendDoorbell) {
+         // Leave an already-running loop at the same boundary as a suspend.
+-        Thread->CurrentFrame->State.callret_sp = NativeContext->X17;
+         NativeContext->Pc = CPUArea.DispatcherLoopTopEnterECFillSRA();
+         NativeContext->Sp = CPUArea.EmulatorStackBase();
+         NativeContext->X11 = 0;
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index 39c885b..b6a84e6 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -585,6 +585,8 @@ bool HandleSuspendInterrupt(CONTEXT* Context) {
+ 
+   // Since interrupts only happen at the start of blocks, the reconstructed state should be entirely accurate
+   ReconstructThreadState(Context);
++  // FineWine: the thread comes back through the dispatcher, which loads the call-return stack's pointer from here.
++  GetTLS().ThreadState()->CurrentFrame->State.callret_sp = Context->X25;
+   FlushThreadStateContext();
+ 
+   // Yield to the suspender

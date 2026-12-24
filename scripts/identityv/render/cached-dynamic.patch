@@ -1,0 +1,53 @@
+d3d11: no write-combined memory for dynamic buffers and textures (FineWine)
+
+FEX makes every integer store of an x64 program an ordered one, and in
+write-combined memory each of those takes about 0.12 us. Vectors are stored
+without order and lose nothing. All memory of an Apple GPU is coherent with the
+processor, so nothing depended on the write-combining.
+
+Tests: the draws test of tests/perf, M3 Pro. By integers, 2,000 buffers of 4 KB
+took 121 ms before and 2.7 ms after, 500 textures of 16 KB 120 and 0.8 ms. By
+vectors the same as before. tests/idvbench with --passes for the GPU.
+
+diff --git a/src/d3d11/d3d11_buffer.cpp b/src/d3d11/d3d11_buffer.cpp
+index 7a805ca..e65c2aa 100644
+--- a/src/d3d11/d3d11_buffer.cpp
++++ b/src/d3d11/d3d11_buffer.cpp
+@@ -85,8 +85,7 @@ public:
+       TResourceBase<tag_buffer>(*pDesc, device) {
+     buffer_ = new Buffer(pDesc->ByteWidth, device->GetMTLDevice());
+     Flags<BufferAllocationFlag> flags;
+-    if (!m_parent->IsTraced() && pDesc->Usage == D3D11_USAGE_DYNAMIC)
+-      flags.set(BufferAllocationFlag::CpuWriteCombined);
++    // FineWine: never write-combined. FEX makes the stores of an x64 program ordered ones, which are slow in such memory.
+     // if (pDesc->Usage != D3D11_USAGE_DEFAULT)
+     if (pDesc->Usage == D3D11_USAGE_IMMUTABLE)
+       flags.set(BufferAllocationFlag::GpuReadonly);
+diff --git a/src/d3d11/d3d11_texture_dynamic.cpp b/src/d3d11/d3d11_texture_dynamic.cpp
+index 12479e8..77929c5 100644
+--- a/src/d3d11/d3d11_texture_dynamic.cpp
++++ b/src/d3d11/d3d11_texture_dynamic.cpp
+@@ -129,7 +129,8 @@ HRESULT CreateDynamicTextureInternal(MTLD3D11Device *pDevice,
+       return E_FAIL;
+     }
+     Flags<BufferAllocationFlag> buffer_flags;
+-    buffer_flags.set(BufferAllocationFlag::CpuWriteCombined, BufferAllocationFlag::SuballocateFromOnePage);
++    // FineWine: never write-combined, as in d3d11_buffer.cpp.
++    buffer_flags.set(BufferAllocationFlag::SuballocateFromOnePage);
+ #ifdef __i386__
+     buffer_flags.set(BufferAllocationFlag::CpuPlaced);
+ #endif
+diff --git a/src/d3d11/d3d11_texture_linear.cpp b/src/d3d11/d3d11_texture_linear.cpp
+index 15c6d15..aac5b93 100644
+--- a/src/d3d11/d3d11_texture_linear.cpp
++++ b/src/d3d11/d3d11_texture_linear.cpp
+@@ -48,8 +48,7 @@ TDynamicLinearTexture(
+     this->texture_ = new Texture(bytes_per_image, bytes_per_row, descriptor, device->GetMTLDevice());
+     Flags<TextureAllocationFlag> flags;
+     flags.set(TextureAllocationFlag::ShaderReadonly);
+-    if (!this->m_parent->IsTraced() && pDesc->Usage == D3D11_USAGE_DYNAMIC)
+-      flags.set(TextureAllocationFlag::CpuWriteCombined);
++    // FineWine: never write-combined, as in d3d11_buffer.cpp.
+     // if (pDesc->Usage != D3D11_USAGE_DEFAULT)
+     if (pDesc->Usage == D3D11_USAGE_IMMUTABLE)
+       flags.set(TextureAllocationFlag::GpuReadonly);
