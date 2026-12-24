@@ -53,8 +53,9 @@ Identity V, a private clone of the app and its profile, title screen (it limits 
 | What | Effect | State |
 | --- | --- | --- |
 | Translated code is written through a second mapping of the code buffer (A4 of the task) | macOS no longer flips pages between writable and executable. First run of 40,000 functions 1460 to 376 ms, loading frame of Identity V 4.5 to 3.8 s | Behind `FEX_CODEALIAS=1`, off by default. Not tried in a match. The running mapping has to change from writable to executable after the second one exists, or macOS flips it all the same |
-| Three older mistakes of DXMT: shaders that could not be translated, stream output targets after a command list, state that DXMT's own passes inherit | Wrong pictures or an end of the program in rare cases | Three small patches with tests, pictures as before |
-| A lock of ntdll that an ended thread still holds | About 1 in 60 processes of a test that provokes it never end, x64 too | One small patch, 0 of 960 after it |
+| Five older mistakes of DXMT: shaders that could not be translated, stream output targets after a command list, stream output without a target, UAVs that are no longer bound, state that DXMT's own passes inherit | Wrong pictures, a write into another buffer, a GPU page fault or an end of the program in rare cases | Five small patches with tests, 400 pipelines and all texture views as before. One is in airconv and needs a new base build; every shader is translated once more after it. Not built for 32-bit yet |
+| A lock of ntdll that an ended thread still holds | Of 2,880 processes of a test that provokes it, 16 (x64) and 30 (32-bit) never ended | One small patch, 0 of 5,760 after it. Waits and wake-ups cost the same |
+| The first request of the Mac's main thread comes after the end of the process | The exit code of the libraries is cut off. Seen only with a delay built in (40 of 40, 0 of 40 after) | One small patch, not urgent |
 
 DXMT's stream output is incomplete beyond that: a second draw overwrites what the first one wrote, and without a render target nothing is drawn.
 
@@ -64,7 +65,7 @@ All are older than task 005 unless noted, and each has a program in `tests/runti
 
 | Where | What happened |
 | --- | --- |
-| Wine server | Programs that started at the same moment could hang the whole prefix for good (`0171`) |
+| Wine server | Programs that started at the same moment could hang the whole prefix for good, for two reasons: ports of another process were thrown away (`0171`), and a queue of five messages filled up on a busy Mac (`0175`) |
 | Wine | A program that ended while it drew was cut off, and macOS wrote a crash report (`0172`) |
 | Wine server | Keys created by their full path could be lost at a normal exit (`0173`) |
 | Wine server | A call into another process never came back when its thread was killed (`0174`) |
@@ -76,7 +77,8 @@ All are older than task 005 unless noted, and each has a program in `tests/runti
 Known and left:
 
 - About 1 in 100 processes of `exit-while-starting.c` (32-bit) that are ended while they start threads never end. The cause is known, see the proposals.
-- One x64 run of it ended without output and with exit code 0. 158 runs after that were right.
+- Code that runs at the end of a process and takes an SRW lock of a thread that was ended waits for good. Critical sections are let through.
+- One x64 run of `exit-while-starting.c` ended without output and with exit code 0. 158 runs after that were right.
 - fex `0046` makes a change of translated code slower: 112 us instead of 34 with 60 idle threads, 490 in 32-bit.
 
 ## How to measure

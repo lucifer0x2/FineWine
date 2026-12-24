@@ -45,8 +45,8 @@ Active log: [docs/agents/LOG.md](docs/agents/LOG.md). Rejected approaches: [docs
 ## Current status — 2026-12-24
 
 - Active: [task 005](tasks/005-performance-rewrites-for-120-fps.md), rewrites for 120 FPS, on `perf/120-fps`, committed locally and not pushed. In CrossBench3D the runtime now reaches native Metal (107.3 against 103.9 FPS, before 85.5). Reasons and numbers: [note 62](docs/project-information/62-direct3d-11-against-native-metal.md).
-- The candidate is `build/idv-render.8agUCJzH/Runtime` (local), built by the official scripts. Next step: the owner plays with it in a clone of Identity V. The installed app is unchanged.
-- A3 (rewrite of the code cache) and B3 (pipelines in advance) are not started: the game's counters give no reason. A4 is written as a proposal and shortens loading; it and four small fixes wait for the owner (note 62, "Proposals").
+- The candidate is `build/idv-render.zihce4Uf/Runtime` (local), built by the official scripts. Next step: the owner plays with it in a clone of Identity V. The installed app is unchanged.
+- A3 (rewrite of the code cache) and B3 (pipelines in advance) are not started: the game's counters give no reason. A4 is written as a proposal and shortens loading; it, five small DXMT fixes and two for ntdll wait for the owner (note 62, "Proposals").
 - Reference benchmark: CrossBench3D, only inside its offline sandbox. Tell the owner before any benchmark or window.
 
 ## References
