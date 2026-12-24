@@ -42,10 +42,11 @@ Active log: [docs/agents/LOG.md](docs/agents/LOG.md). Rejected approaches: [docs
 - Append dated entries to the log (`### <task> — YYYY-MM-DD`) at assignment, result, blocker and stop points. Link reports instead of copying them.
 - At about 300 log lines, delete closed entries after moving dropped approaches to the rejected list.
 
-## Current status — 2026-12-24
+## Current status — 2026-12-25
 
 - Active: [task 005](tasks/005-performance-rewrites-for-120-fps.md), rewrites for 120 FPS, on `perf/120-fps`, pull request 1 into `main`. In CrossBench3D the runtime now reaches native Metal (107.3 against 103.9 FPS, before 85.5). Reasons and numbers: [note 62](docs/project-information/62-direct3d-11-against-native-metal.md).
-- The candidate is `build/idv-render.cVwujSZz/Runtime` (local), built by the official scripts. Next step: the owner plays with it in a clone of Identity V. The installed app is unchanged.
+- The candidate is `build/idv-render.cVwujSZz/Runtime` (local), built by the official scripts. The owner plays it as "Identity V Test", a second app with its own copy of the game. The installed app is unchanged.
+- **Locked:** ray traced shadows and lights and the late camera, on `feat/scene-effects`. They froze the whole Mac twice (log, 2026-12-25). Do not unlock them, and run nothing of theirs on the GPU without the owner's consent.
 - A3 (rewrite of the code cache) and B3 (pipelines in advance) are not started: the game's counters give no reason. A4 is written as a proposal and shortens loading; it, five small DXMT fixes and two for ntdll wait for the owner on the branch `proposals/after-task-005` (note 62, "Proposals").
 - Reference benchmark: CrossBench3D, only inside its offline sandbox. Tell the owner before any benchmark or window.
 
